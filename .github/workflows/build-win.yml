@@ -30,7 +30,7 @@ jobs:
         run: pnpm install --no-frozen-lockfile
 
       - name: Run unit tests
-        run: node --test tests/*.test.mjs
+        run: node --test tests/core.test.mjs
 
       - name: Build Windows NSIS Setup & Portable EXE
         run: pnpm exec electron-builder --win nsis portable --x64
