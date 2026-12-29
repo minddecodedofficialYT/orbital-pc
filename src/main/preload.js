@@ -1,0 +1,34 @@
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('orbitalApi', {
+  getAll: () => ipcRenderer.invoke('orbital:getAll'),
+  startSession: (spec) => ipcRenderer.invoke('orbital:startSession', spec),
+  stopSession: (sessionId) => ipcRenderer.invoke('orbital:stopSession', sessionId),
+  deleteSession: (sessionId) => ipcRenderer.invoke('orbital:deleteSession', sessionId),
+  addProxy: (input) => ipcRenderer.invoke('orbital:addProxy', input),
+  bulkImport: (payload) => ipcRenderer.invoke('orbital:bulkImport', payload),
+  pickProxyTxtFile: () => ipcRenderer.invoke('orbital:pickProxyTxtFile'),
+  deleteProxy: (proxyId) => ipcRenderer.invoke('orbital:deleteProxy', proxyId),
+  testProxy: (proxyId) => ipcRenderer.invoke('orbital:testProxy', proxyId),
+  syncServerFreeProxies: () => ipcRenderer.invoke('orbital:syncServerFreeProxies'),
+  saveSchedule: (sch) => ipcRenderer.invoke('orbital:saveSchedule', sch),
+  deleteSchedule: (id) => ipcRenderer.invoke('orbital:deleteSchedule', id),
+  saveCustomWorkflow: (wf) => ipcRenderer.invoke('orbital:saveCustomWorkflow', wf),
+  updateSettings: (patch) => ipcRenderer.invoke('orbital:updateSettings', patch),
+  updateOrganicConfig: (patch) => ipcRenderer.invoke('orbital:updateOrganicConfig', patch),
+  clearCooldowns: () => ipcRenderer.invoke('orbital:clearCooldowns'),
+  installChromium: () => ipcRenderer.invoke('orbital:installChromium'),
+  openExternal: (url) => ipcRenderer.invoke('orbital:openExternal', url),
+  onStateUpdated: (cb) => {
+    const fn = (_, data) => cb(data);
+    ipcRenderer.on('orbital:stateUpdated', fn);
+    return () => ipcRenderer.removeListener('orbital:stateUpdated', fn);
+  },
+  onBrowserInstallLog: (cb) => {
+    const fn = (_, line) => cb(line);
+    ipcRenderer.on('orbital:browserInstallLog', fn);
+    return () => ipcRenderer.removeListener('orbital:browserInstallLog', fn);
+  },
+});

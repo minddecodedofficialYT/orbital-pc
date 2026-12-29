@@ -1,0 +1,67 @@
+{
+  "name": "orbital-pc",
+  "version": "10.0.0",
+  "description": "Orbital Desktop Automation & Isolated Multi-Context Browser Studio for Windows",
+  "main": "src/main/main.js",
+  "author": "Orbital",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.mjs",
+    "dist:win": "electron-builder --win nsis portable --x64",
+    "build": "pnpm test && pnpm dist:win"
+  },
+  "dependencies": {
+    "playwright-core": "^1.49.1"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.orbital.desktop",
+    "productName": "Orbital",
+    "artifactName": "Orbital-${version}-${arch}-${env.BUILD_KIND}.${ext}",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "build/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/playwright-core/**/*"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Orbital",
+      "artifactName": "Orbital-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Orbital-Portable-${version}.exe"
+    }
+  }
+}

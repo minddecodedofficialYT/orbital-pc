@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orbital PC Studio</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-header">
+        <div class="brand-logo">O</div>
+        <div>
+          <div class="brand-title">ORBITAL</div>
+          <div class="brand-sub">PC Studio · v10.0.0</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="home">Home Dashboard</button>
+        <button class="nav-item" data-tab="automation">New Automation</button>
+        <button class="nav-item" data-tab="sessions">Live Sessions <span id="nav-sessions-badge" class="pill-count">0</span></button>
+        <button class="nav-item" data-tab="proxies">Proxy Engine <span id="nav-proxies-badge" class="pill-count">0</span></button>
+        <button class="nav-item" data-tab="schedules">Schedules <span id="nav-schedules-badge" class="pill-count">0</span></button>
+        <button class="nav-item" data-tab="reports">Reports &amp; Settings</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="sidebar-browser-status" class="status-mini">Checking browser...</div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <div id="toast-bar" class="toast hidden"></div>
+
+      <!-- HOME -->
+      <section id="tab-home" class="tab-panel active">
+        <div class="page-head">
+          <div>
+            <div class="kicker">ORBITAL DESKTOP ENGINE</div>
+            <h1>Welcome to Orbital PC</h1>
+          </div>
+          <button id="btn-home-new-auto" class="btn-gradient">+ New Automation</button>
+        </div>
+
+        <div class="stats-grid">
+          <div class="card stat-card"><div class="stat-val" id="stat-sessions">0</div><div class="stat-lbl">Sessions</div></div>
+          <div class="card stat-card"><div class="stat-val" id="stat-tabs">0</div><div class="stat-lbl">Tabs Run</div></div>
+          <div class="card stat-card"><div class="stat-val" id="stat-scrolls">0</div><div class="stat-lbl">Scrolls</div></div>
+          <div class="card stat-card"><div class="stat-val" id="stat-clicks">0</div><div class="stat-lbl">Clicks</div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>Browser Isolation Engine (Chromium / Chrome)</h3>
+              <p id="home-browser-detail" class="muted">Detecting Chrome / Edge / Playwright Chromium...</p>
+            </div>
+            <div class="row-gap">
+              <button id="btn-install-chromium" class="btn-soft">Download Chromium</button>
+              <button id="btn-sync-free-home" class="btn-soft">Sync Server Proxies</button>
+            </div>
+          </div>
+          <div id="browser-install-log" class="log-box hidden"></div>
+        </div>
+
+        <div class="hero-cta-card">
+          <div>
+            <h2>Isolated Multi-Proxy Automation</h2>
+            <p>Each tab launches its own clean Chromium context with separate Exit IP, Timezone, Locale, Hardware Preset, and full wipe on close.</p>
+          </div>
+          <button id="btn-cta-launch" class="btn-white">Open Automation Studio</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <h3>Active Sessions</h3>
+            <span id="home-active-count" class="badge">0 live</span>
+          </div>
+          <div id="home-active-list" class="muted">No active sessions right now.</div>
+        </div>
+      </section>
+
+      <!-- NEW AUTOMATION -->
+      <section id="tab-automation" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">WORKFLOW &amp; ROUTING</div>
+            <h1>New Automation</h1>
+          </div>
+          <button id="btn-start-automation" class="btn-gradient">Start Automation</button>
+        </div>
+
+        <div class="two-col">
+          <div class="col-stack">
+            <div class="card">
+              <h3>Target URLs</h3>
+              <textarea id="auto-urls" rows="3" placeholder="https://example.com&#10;(comma or newline separated)"></textarea>
+            </div>
+
+            <div class="card">
+              <h3>Mode &amp; Workflow Preset</h3>
+              <div class="form-row">
+                <label>Execution Mode
+                  <select id="auto-mode">
+                    <option value="WORKFLOW">Workflow Preset</option>
+                    <option value="CUSTOM_JS">Custom JS</option>
+                  </select>
+                </label>
+                <label>Workflow Preset
+                  <select id="auto-preset"></select>
+                </label>
+              </div>
+              <div id="auto-preset-summary" class="muted small-mt"></div>
+              <div id="auto-custom-js-wrap" class="hidden small-mt">
+                <label>Custom JavaScript
+                  <textarea id="auto-custom-js" rows="4" placeholder="window.scrollTo(0, 400);"></textarea>
+                </label>
+              </div>
+              <div class="row-gap small-mt">
+                <button id="btn-customize-steps" class="btn-soft">Customize Steps (<span id="steps-count">0</span>)</button>
+                <button id="btn-save-as-workflow" class="btn-soft">Save to My Workflows</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>Tabs, Device Profiles &amp; Cycle</h3>
+              <div class="form-row">
+                <label>Parallel Tabs (1-20)
+                  <input id="auto-tabs" type="number" min="1" max="20" value="3" />
+                </label>
+                <label>Device Profile Mix
+                  <select id="auto-device-mix">
+                    <option value="MIXED">Mixed (Mobile + Desktop)</option>
+                    <option value="MOBILE">Mobile Android Only</option>
+                    <option value="DESKTOP">Desktop (Windows + macOS)</option>
+                    <option value="TABLET">Tablet Android</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-row small-mt">
+                <label class="check-row"><input id="auto-visible-browser" type="checkbox" checked /> Show Live Browser Windows</label>
+                <label class="check-row"><input id="auto-loop-mode" type="checkbox" /> Auto Cycle Mode</label>
+                <label>Cycles <input id="auto-cycles" type="number" min="1" max="100" value="3" style="width:70px" /></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-stack">
+            <!-- ORGANIC TRAFFIC SOURCE -->
+            <div class="card">
+              <div class="card-head-row">
+                <div>
+                  <h3>Organic Traffic Source</h3>
+                  <p class="muted" id="organic-summary-text">Disabled (opens target directly)</p>
+                </div>
+                <label class="switch-label"><input id="org-enabled" type="checkbox" /> Enable</label>
+              </div>
+              <div id="org-options-box" class="small-mt">
+                <div class="form-row">
+                  <label>Source Mode
+                    <select id="org-source-mode">
+                      <option value="MIX">Mix (Weighted)</option>
+                      <option value="SEARCH">Search Only</option>
+                      <option value="SOCIAL">Social Only</option>
+                      <option value="DIRECT">Direct Only</option>
+                    </select>
+                  </label>
+                  <label>Speed Multiplier
+                    <input id="org-speed" type="number" step="0.1" min="0.6" max="1.6" value="1.0" />
+                  </label>
+                </div>
+                <label class="small-mt">Keywords (comma separated)
+                  <input id="org-keywords" type="text" placeholder="skincare tips, winter care" />
+                </label>
+                <div class="muted small-mt">Search Engines: Google, DuckDuckGo, Bing, Brave (auto fallback on bot-check)</div>
+              </div>
+            </div>
+
+            <!-- NETWORK ROUTING -->
+            <div class="card">
+              <div class="card-head-row">
+                <h3>Network Routing</h3>
+                <div class="seg-group">
+                  <button class="seg-btn active" data-routing="AUTO">Auto Pool</button>
+                  <button class="seg-btn" data-routing="DIRECT">Direct IP</button>
+                </div>
+              </div>
+              <div id="routing-pool-controls" class="small-mt">
+                <div class="chip-grid" id="routing-section-toggles">
+                  <label class="tick-chip"><input type="checkbox" id="pool-rotating" checked /> My Rotating (<span id="cnt-rot">0</span>)</label>
+                  <label class="tick-chip"><input type="checkbox" id="pool-fixed" checked /> My Fixed / Sticky (<span id="cnt-fix">0</span>)</label>
+                  <label class="tick-chip"><input type="checkbox" id="pool-free" /> Free Proxy (<span id="cnt-free">0</span>)</label>
+                </div>
+                <div id="other-folders-ticks" class="chip-grid small-mt"></div>
+                <div class="muted small-mt" id="routing-status-line">Fixed ready: 0 · Rotating: 0 · 24h per-website IP cooldown active</div>
+                <div class="row-gap small-mt">
+                  <button id="btn-auto-open-add-proxy" class="btn-soft">+ Add Proxy</button>
+                  <button id="btn-auto-open-bulk-proxy" class="btn-soft">Bulk Add</button>
+                  <button id="btn-clear-single-proxy" class="btn-soft hidden">Use Auto Pool</button>
+                </div>
+                <div id="single-proxy-banner" class="banner-info hidden small-mt"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- LIVE SESSIONS -->
+      <section id="tab-sessions" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">ISOLATED CONTEXT MONITOR</div>
+            <h1>Live Sessions</h1>
+          </div>
+        </div>
+        <div id="sessions-container" class="col-stack">
+          <div class="card muted">No sessions launched yet.</div>
+        </div>
+      </section>
+
+      <!-- PROXIES -->
+      <section id="tab-proxies" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">SECTIONED POOL + 24H COOLDOWN</div>
+            <h1>Proxy Engine</h1>
+          </div>
+          <div class="row-gap">
+            <button id="btn-sync-free-proxies" class="btn-soft">Sync Server Free</button>
+            <button id="btn-open-bulk-proxy" class="btn-soft">Bulk Add (.txt / Paste)</button>
+            <button id="btn-open-add-proxy" class="btn-gradient">+ Add Proxy</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-tabs" id="proxy-section-tabs"></div>
+          <div id="free-subtabs" class="subtabs hidden">
+            <button class="subtab-btn active" data-free-filter="ACTIVE">Active</button>
+            <button class="subtab-btn" data-free-filter="INACTIVE">Inactive</button>
+            <button class="subtab-btn" data-free-filter="BLACKLISTED">Blacklisted</button>
+          </div>
+          <div id="my-subtabs" class="subtabs">
+            <button class="subtab-btn active" data-my-filter="MY_ROTATING">Rotating</button>
+            <button class="subtab-btn" data-my-filter="MY_FIXED">Fixed IP / Sticky</button>
+          </div>
+          <div id="proxy-list-container" class="proxy-list"></div>
+        </div>
+      </section>
+
+      <!-- SCHEDULES -->
+      <section id="tab-schedules" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">FULL PARITY SCHEDULER</div>
+            <h1>Schedules</h1>
+          </div>
+          <button id="btn-save-schedule-from-auto" class="btn-gradient">+ Save Current Automation as Schedule</button>
+        </div>
+        <div id="schedules-container" class="col-stack">
+          <div class="card muted">No schedules yet. Configure New Automation and click "Save Current Automation as Schedule".</div>
+        </div>
+      </section>
+
+      <!-- REPORTS & SETTINGS -->
+      <section id="tab-reports" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">TELEMETRY &amp; ENGINE CONTROLS</div>
+            <h1>Reports &amp; Settings</h1>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Engine Preferences &amp; Cooldowns</h3>
+          <div class="form-row">
+            <label>Preferred Browser Engine
+              <select id="set-browser-pref">
+                <option value="AUTO">Auto (Chrome -> Edge -> Chromium)</option>
+                <option value="CHROME">Google Chrome</option>
+                <option value="EDGE">Microsoft Edge</option>
+                <option value="CHROMIUM">Playwright Chromium</option>
+              </select>
+            </label>
+            <label>Max Concurrent Live Windows (1-12)
+              <input id="set-max-concurrent" type="number" min="1" max="12" value="6" />
+            </label>
+          </div>
+          <div class="row-gap small-mt">
+            <button id="btn-save-settings" class="btn-gradient">Save Settings</button>
+            <button id="btn-clear-cooldowns" class="btn-soft">Reset 24h IP Cooldowns (<span id="cooldown-count">0</span>)</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Run History</h3>
+          <div id="reports-list" class="col-stack muted">No completed runs recorded yet.</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: ADD PROXY -->
+  <div id="modal-add-proxy" class="modal hidden">
+    <div class="modal-card">
+      <h3>Add Proxy</h3>
+      <label>Profile Name <input id="px-name" type="text" placeholder="e.g. Evomi US Rotating" /></label>
+      <div class="form-row">
+        <label>Section
+          <select id="px-section">
+            <option value="MY_ROTATING">My Rotating</option>
+            <option value="MY_FIXED">My Fixed IP / Sticky</option>
+            <option value="FREE">Free Proxy</option>
+            <option value="OTHER_IP">Other IP</option>
+          </select>
+        </label>
+        <label>Protocol
+          <select id="px-protocol">
+            <option value="HTTP">HTTP</option>
+            <option value="HTTPS">HTTPS</option>
+            <option value="SOCKS5">SOCKS5</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-row">
+        <label>Host / IP <input id="px-host" type="text" placeholder="rp.proxy.com" /></label>
+        <label>Port <input id="px-port" type="number" placeholder="8080" /></label>
+      </div>
+      <div class="form-row">
+        <label>Username (optional) <input id="px-user" type="text" placeholder="user_session-{session}" /></label>
+        <label>Password (optional) <input id="px-pass" type="text" /></label>
+      </div>
+      <div class="form-row">
+        <label>Country (optional) <input id="px-country" type="text" placeholder="US" maxlength="2" /></label>
+        <label>Other IP Folder <input id="px-folder" type="text" value="Other IP" /></label>
+      </div>
+      <div class="row-gap small-mt">
+        <button id="btn-save-proxy" class="btn-gradient">Save Proxy</button>
+        <button class="btn-soft" data-close-modal="modal-add-proxy">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: BULK PROXY IMPORT -->
+  <div id="modal-bulk-proxy" class="modal hidden">
+    <div class="modal-card">
+      <h3>Bulk Proxy Import (Paste or .txt)</h3>
+      <div class="form-row">
+        <label>Destination
+          <select id="bulk-dest">
+            <option value="MY_FIXED">My Fixed IP / Sticky</option>
+            <option value="MY_ROTATING">My Rotating</option>
+            <option value="FREE">Free Proxy</option>
+            <option value="OTHER_IP">Other IP</option>
+          </select>
+        </label>
+        <label>Default Protocol
+          <select id="bulk-proto">
+            <option value="HTTP">HTTP</option>
+            <option value="HTTPS">HTTPS</option>
+            <option value="SOCKS5">SOCKS5</option>
+          </select>
+        </label>
+      </div>
+      <label>Other IP Folder Name <input id="bulk-folder" type="text" value="Other IP" /></label>
+      <label>Proxy List (host:port, host:port:user:pass, socks5://user:pass@host:port)
+        <textarea id="bulk-text" rows="6" placeholder="198.51.100.10:8080:user:pass&#10;socks5://user:pass@203.0.113.20:1080"></textarea>
+      </label>
+      <div class="row-gap small-mt">
+        <button id="btn-pick-txt" class="btn-soft">Load .txt File</button>
+        <button id="btn-run-bulk-import" class="btn-gradient">Import All</button>
+        <button class="btn-soft" data-close-modal="modal-bulk-proxy">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CUSTOMIZE STEPS -->
+  <div id="modal-steps" class="modal hidden">
+    <div class="modal-card wide">
+      <h3>Customize Workflow Steps</h3>
+      <div id="steps-editor-list" class="steps-scroll"></div>
+      <div class="row-gap small-mt">
+        <input id="new-step-label" type="text" placeholder="e.g. Wait 8s or Scroll 45%" style="flex:1" />
+        <button id="btn-add-step-item" class="btn-soft">+ Add Step</button>
+      </div>
+      <div class="row-gap small-mt">
+        <button id="btn-save-steps-modal" class="btn-gradient">Apply Steps</button>
+        <button class="btn-soft" data-close-modal="modal-steps">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
