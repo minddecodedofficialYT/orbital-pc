@@ -30,6 +30,15 @@
       "build/**/*",
       "package.json"
     ],
+    "extraResources": [
+      {
+        "from": ".bundled-browsers",
+        "to": "browsers",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
     "asar": true,
     "asarUnpack": [
       "node_modules/playwright-core/**/*"

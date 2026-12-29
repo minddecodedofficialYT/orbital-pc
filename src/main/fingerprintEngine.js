@@ -1,23 +1,33 @@
 'use strict';
 
-const { clampNavigatorDeviceMemoryGb } = require('../shared/presets');
+const { clampNavigatorDeviceMemoryGb, alignPresetToEngineVersion } = require('../shared/presets');
 
 /**
- * Generates clean document-start stealth script for Playwright context injection.
- * Strictly zero brand/bridge leak strings (uses neutral `_wk*` internals only).
+ * Generates full Android-Orbital-grade document-start stealth script for Playwright context injection:
+ * - Zero brand strings (neutral `_wk*` internals only)
+ * - Exact browser engine Chrome version alignment (UA + userAgentData + fullVersionList)
+ * - Leak-Zero WebRTC RTCPeerConnection/SDP candidate rewrite (locks proxied tabs to verifiedExitIp only)
+ * - DNS prefetch off meta guard
+ * - Navigator hardware/memory(1/2/4/8)/cores/touch + Desktop touch-surface suppression
+ * - Screen/viewport/DPR + BatteryManager + NetworkInformation parity
+ * - WebGL vendor/renderer/LOD bias + WebGPU requestAdapter masking
+ * - Canvas pixel noise + ClientRects micro-jitter + Audio (getChannelData + copyFromChannel + OfflineAudioContext)
+ * - Smart HTMLMediaElement.canPlayType split + SpeechSynthesis OS voices + MediaDevices ID hash rotation
+ * - Mobile inertial sensor micro-drift vs Desktop sensor block
  */
-function buildContextStealthScript({ preset, geometry, region, seed = 1, connectionType }) {
-  const isDesktop = preset.category === 'DESKTOP';
+function buildContextStealthScript({ preset, geometry, region, seed = 1, connectionType, engineVersion = '', verifiedExitIp = '', isProxyMode = false }) {
+  const aligned = alignPresetToEngineVersion(preset, engineVersion);
+  const isDesktop = aligned.category === 'DESKTOP';
   const seed32 = (Math.abs(Number(seed) || 1) | 0);
-  const memGb = clampNavigatorDeviceMemoryGb(preset.deviceMemoryGb);
-  const cores = Number(preset.hardwareConcurrency || (isDesktop ? 8 : 8));
-  const maxTouch = isDesktop ? 0 : Number(preset.maxTouchPoints || 5);
+  const memGb = clampNavigatorDeviceMemoryGb(aligned.deviceMemoryGb);
+  const cores = Number(aligned.hardwareConcurrency || (isDesktop ? 8 : 8));
+  const maxTouch = isDesktop ? 0 : Number(aligned.maxTouchPoints || 5);
   const connType = connectionType || (isDesktop ? ((seed32 & 1) === 0 ? 'wifi' : 'ethernet') : 'cellular');
   const effType = '4g';
   const rtt = isDesktop ? 25 : 65;
   const downlink = isDesktop ? 28.4 : 11.2;
 
-  const isMac = String(preset.secChUaPlatform || '').includes('macOS');
+  const isMac = String(aligned.secChUaPlatform || '').includes('macOS');
   const voices = isDesktop
     ? (isMac
       ? [
@@ -36,22 +46,25 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
         { name: 'Google Regional Voice', lang: (region && region.locale) || 'en-IN', localService: false },
       ];
 
-  const gpuVendorId = String(preset.webglRenderer || '').includes('Apple')
+  const gpuVendorId = String(aligned.webglRenderer || '').includes('Apple')
     ? 'apple'
-    : String(preset.webglRenderer || '').includes('NVIDIA')
+    : String(aligned.webglRenderer || '').includes('NVIDIA')
       ? 'nvidia'
-      : String(preset.webglRenderer || '').includes('Intel')
+      : String(aligned.webglRenderer || '').includes('Intel')
         ? 'intel'
-        : String(preset.webglVendor || '').includes('Qualcomm')
+        : String(aligned.webglVendor || '').includes('Qualcomm')
           ? 'qualcomm'
           : 'arm';
 
-  const platformClean = String(preset.secChUaPlatform || (isDesktop ? '"Windows"' : '"Android"')).replace(/"/g, '');
-  const platformVersionClean = String(preset.secChUaPlatformVersion || (isDesktop ? '15.0.0' : '14.0.0')).replace(/"/g, '');
-  const modelClean = String(preset.secChUaModel || '').replace(/"/g, '');
+  const platformClean = String(aligned.secChUaPlatform || (isDesktop ? '"Windows"' : '"Android"')).replace(/"/g, '');
+  const platformVersionClean = String(aligned.secChUaPlatformVersion || (isDesktop ? '15.0.0' : '14.0.0')).replace(/"/g, '');
+  const modelClean = String(aligned.secChUaModel || '').replace(/"/g, '');
   const locale = (region && region.locale) || 'en-US';
   const langShort = locale.split('-')[0];
   const langs = langShort && langShort !== locale ? [locale, langShort] : [locale];
+  const chromeMajor = aligned.effectiveChromeMajor || '131';
+  const chromeFull = aligned.uaFullVersion || '131.0.6778.135';
+  const cleanExitIp = String(verifiedExitIp || '').trim();
 
   return `
 (function() {
@@ -62,19 +75,24 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
 
   var TAB_SEED = ${seed32};
   var IS_DESKTOP = ${JSON.stringify(isDesktop)};
+  var IS_PROXY_MODE = ${JSON.stringify(Boolean(isProxyMode))};
+  var EXIT_IP = ${JSON.stringify(cleanExitIp)};
   var SCREEN_W = ${Number(geometry.screenWidth)};
   var SCREEN_H = ${Number(geometry.screenHeight)};
   var VIEW_W = ${Number(geometry.viewportWidth)};
   var VIEW_H = ${Number(geometry.viewportHeight)};
-  var DPR = ${Number(preset.dpr || 2)};
+  var DPR = ${Number(aligned.dpr || 2)};
   var CORES = ${cores};
   var MEM_GB = ${memGb};
   var MAX_TOUCH = ${maxTouch};
-  var PLAT = ${JSON.stringify(preset.platform)};
+  var PLAT = ${JSON.stringify(aligned.platform)};
+  var UA_STR = ${JSON.stringify(aligned.userAgent)};
+  var CH_MAJOR = ${JSON.stringify(chromeMajor)};
+  var CH_FULL = ${JSON.stringify(chromeFull)};
   var LANG = ${JSON.stringify(locale)};
   var LANGS = Object.freeze(${JSON.stringify(langs)});
-  var WG_VENDOR = ${JSON.stringify(preset.webglVendor)};
-  var WG_RENDERER = ${JSON.stringify(preset.webglRenderer)};
+  var WG_VENDOR = ${JSON.stringify(aligned.webglVendor)};
+  var WG_RENDERER = ${JSON.stringify(aligned.webglRenderer)};
   var GPU_ID = ${JSON.stringify(gpuVendorId)};
   var VOICES = ${JSON.stringify(voices)};
 
@@ -96,9 +114,72 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
     try { Object.defineProperty(target, prop, { get: fn, configurable: true }); } catch (e) {}
   }
 
-  // 1. Navigator hardware & webdriver suppression
+  // 0. DNS Prefetch Suppression on Proxied Tabs
+  try {
+    if (IS_PROXY_MODE && document && document.documentElement) {
+      var m = document.createElement('meta');
+      m.setAttribute('http-equiv', 'x-dns-prefetch-control');
+      m.setAttribute('content', 'off');
+      (document.head || document.documentElement).appendChild(m);
+    }
+  } catch (e) {}
+
+  // 1. Leak-Zero WebRTC IP Guard when Proxied
+  try {
+    if (IS_PROXY_MODE) {
+      var rewriteCandidateIp = function(candStr) {
+        if (!candStr || typeof candStr !== 'string') return candStr;
+        if (!EXIT_IP) return '';
+        var s = candStr;
+        // Strip local/LAN/link-local/mDNS candidates completely or replace IP with verifiedExitIp
+        if (s.indexOf('.local') >= 0) return '';
+        s = s.replace(/\\b(10\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+|127\\.\\d+\\.\\d+\\.\\d+|169\\.254\\.\\d+\\.\\d+|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d+\\.\\d+)\\b/g, EXIT_IP);
+        s = s.replace(/\\b([0-9a-fA-F:]*fe80:[0-9a-fA-F:]+|::1)\\b/g, EXIT_IP);
+        s = s.replace(/\\btyp\\s+host\\b/g, 'typ srflx');
+        return s;
+      };
+      var patchRtc = function(ctorName) {
+        var NativeRtc = window[ctorName];
+        if (typeof NativeRtc !== 'function') return;
+        function GuardedRtc(config, constraints) {
+          var safeCfg = config ? Object.assign({}, config) : {};
+          if (Array.isArray(safeCfg.iceServers)) {
+            safeCfg.iceServers = safeCfg.iceServers.filter(function(srv) {
+              var u = String((srv && (srv.urls || srv.url)) || '');
+              return u.indexOf('turn:') === 0 || u.indexOf('turns:') === 0;
+            });
+          }
+          var pc = constraints !== undefined ? new NativeRtc(safeCfg, constraints) : new NativeRtc(safeCfg);
+          var origAddEv = pc.addEventListener.bind(pc);
+          pc.addEventListener = function(type, fn, opts) {
+            if (type === 'icecandidate' && typeof fn === 'function') {
+              return origAddEv(type, function(ev) {
+                if (ev && ev.candidate && ev.candidate.candidate) {
+                  var nextCand = rewriteCandidateIp(ev.candidate.candidate);
+                  if (!nextCand) return;
+                  var wrapped = { candidate: Object.assign({}, ev.candidate, { candidate: nextCand, address: EXIT_IP }) };
+                  return fn.call(this, wrapped);
+                }
+                return fn.call(this, ev);
+              }, opts);
+            }
+            return origAddEv(type, fn, opts);
+          };
+          return pc;
+        }
+        GuardedRtc.prototype = NativeRtc.prototype;
+        try { Object.setPrototypeOf(GuardedRtc, NativeRtc); } catch (e) {}
+        try { window[ctorName] = GuardedRtc; } catch (e) {}
+      };
+      patchRtc('RTCPeerConnection');
+      patchRtc('webkitRTCPeerConnection');
+    }
+  } catch (e) {}
+
+  // 2. Navigator hardware, synced UA/userAgentData & webdriver suppression
   if (typeof Navigator !== 'undefined' && Navigator.prototype) {
     defGetter(Navigator.prototype, 'webdriver', function() { return false; });
+    defGetter(Navigator.prototype, 'userAgent', function() { return UA_STR; });
     defGetter(Navigator.prototype, 'platform', function() { return PLAT; });
     defGetter(Navigator.prototype, 'hardwareConcurrency', function() { return CORES; });
     defGetter(Navigator.prototype, 'deviceMemory', function() { return MEM_GB; });
@@ -107,8 +188,8 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
     defGetter(Navigator.prototype, 'languages', function() { return LANGS; });
     var uaDataObj = {
       brands: [
-        { brand: 'Google Chrome', version: '131' },
-        { brand: 'Chromium', version: '131' },
+        { brand: 'Google Chrome', version: CH_MAJOR },
+        { brand: 'Chromium', version: CH_MAJOR },
         { brand: 'Not_A Brand', version: '24' }
       ],
       mobile: !IS_DESKTOP,
@@ -116,13 +197,18 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
       getHighEntropyValues: function() {
         return Promise.resolve({
           brands: uaDataObj.brands,
+          fullVersionList: [
+            { brand: 'Google Chrome', version: CH_FULL },
+            { brand: 'Chromium', version: CH_FULL },
+            { brand: 'Not_A Brand', version: '24.0.0.0' }
+          ],
           mobile: !IS_DESKTOP,
           platform: ${JSON.stringify(platformClean)},
           platformVersion: ${JSON.stringify(platformVersionClean)},
           architecture: IS_DESKTOP ? 'x86' : 'arm',
           bitness: '64',
           model: ${JSON.stringify(modelClean)},
-          uaFullVersion: '131.0.6778.135'
+          uaFullVersion: CH_FULL
         });
       },
       toJSON: function() { return { brands: uaDataObj.brands, mobile: !IS_DESKTOP, platform: ${JSON.stringify(platformClean)} }; }
@@ -130,7 +216,7 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
     defGetter(Navigator.prototype, 'userAgentData', function() { return uaDataObj; });
   }
 
-  // 2. Screen & DPR parity
+  // 3. Screen, DPR & Desktop Touch-Surface Suppression
   if (typeof Screen !== 'undefined' && Screen.prototype) {
     defGetter(Screen.prototype, 'width', function() { return SCREEN_W; });
     defGetter(Screen.prototype, 'height', function() { return SCREEN_H; });
@@ -140,8 +226,20 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
   defGetter(window, 'devicePixelRatio', function() { return DPR; });
   defGetter(window, 'outerWidth', function() { return SCREEN_W; });
   defGetter(window, 'outerHeight', function() { return IS_DESKTOP ? SCREEN_H - 40 : VIEW_H; });
+  if (IS_DESKTOP) {
+    try {
+      var tp = ['ontouchstart', 'ontouchmove', 'ontouchend', 'ontouchcancel'];
+      var tgts = [window, document, HTMLElement && HTMLElement.prototype, Element && Element.prototype];
+      for (var ti = 0; ti < tgts.length; ti++) {
+        if (!tgts[ti]) continue;
+        for (var pi2 = 0; pi2 < tp.length; pi2++) {
+          if (tp[pi2] in tgts[ti]) { try { delete tgts[ti][tp[pi2]]; } catch (de) {} }
+        }
+      }
+    } catch (e) {}
+  }
 
-  // 3. Network & Battery parity
+  // 4. Network & Battery parity
   if (navigator.connection) {
     var cp = Object.getPrototypeOf(navigator.connection) || navigator.connection;
     defGetter(cp, 'type', function() { return ${JSON.stringify(connType)}; });
@@ -167,7 +265,7 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
     } catch (e) {}
   }
 
-  // 4. WebGL & WebGPU vendor/renderer
+  // 5. WebGL & WebGPU vendor/renderer
   function patchWg(proto) {
     if (!proto || typeof proto.getParameter !== 'function') return;
     var orig = proto.getParameter;
@@ -194,7 +292,7 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
     };
   }
 
-  // 5. Canvas & Audio seeded noise (getChannelData + copyFromChannel + OfflineAudioContext)
+  // 6. Canvas & ClientRects sub-pixel jitter & Audio noise
   if (typeof CanvasRenderingContext2D !== 'undefined' && CanvasRenderingContext2D.prototype.getImageData) {
     var origGi = CanvasRenderingContext2D.prototype.getImageData;
     CanvasRenderingContext2D.prototype.getImageData = function(sx, sy, sw, sh) {
@@ -208,6 +306,19 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
       return img;
     };
   }
+  try {
+    var rectEps = (((TAB_SEED & 31) - 15) * 0.00031);
+    if (typeof Element !== 'undefined' && Element.prototype && typeof Element.prototype.getClientRects === 'function') {
+      var origCr = Element.prototype.getClientRects;
+      Element.prototype.getClientRects = function() {
+        var list = origCr.call(this);
+        if (!list || !list.length) return list;
+        return Array.from(list).map(function(r) {
+          return { left: r.left + rectEps, top: r.top, right: r.right + rectEps, bottom: r.bottom, width: r.width, height: r.height, x: r.x + rectEps, y: r.y, toJSON: function() { return this; } };
+        });
+      };
+    }
+  } catch (e) {}
   if (typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype) {
     if (AudioBuffer.prototype.getChannelData) {
       var origGcd = AudioBuffer.prototype.getChannelData;
@@ -230,7 +341,32 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
     }
   }
 
-  // 6. Smart codec variation (core MP4/AAC/WebM stay native) + SpeechSynthesis voices
+  // 7. MediaDevices ID hash rotation (never shares raw hardware device IDs across tabs)
+  try {
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
+      var origEnum = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
+      var hashId = function(raw, idx) {
+        var h = TAB_SEED ^ (idx * 2654435761);
+        for (var c = 0; c < raw.length; c++) h = Math.imul(h ^ raw.charCodeAt(c), 16777619);
+        return ((h >>> 0).toString(16).padStart(8, '0') + ((h ^ 0xA5A55A5A) >>> 0).toString(16).padStart(8, '0'));
+      };
+      navigator.mediaDevices.enumerateDevices = function() {
+        return origEnum().then(function(list) {
+          if (!Array.isArray(list)) return list;
+          return list.map(function(dev, idx) {
+            var did = dev.deviceId ? hashId(dev.kind + ':' + dev.deviceId, idx) : '';
+            var gid = dev.groupId ? hashId('grp:' + dev.groupId, idx + 7) : '';
+            return {
+              deviceId: did, groupId: gid, kind: dev.kind, label: dev.label || '',
+              toJSON: function() { return { deviceId: did, groupId: gid, kind: dev.kind, label: dev.label || '' }; }
+            };
+          });
+        });
+      };
+    }
+  } catch (e) {}
+
+  // 8. Smart codec variation + SpeechSynthesis voices + Mobile Inertial Micro-Tilt
   if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype.canPlayType) {
     var origCpt = HTMLMediaElement.prototype.canPlayType;
     HTMLMediaElement.prototype.canPlayType = function(type) {
@@ -251,6 +387,13 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
         return Object.freeze({ name: v.name, lang: v.lang, voiceURI: v.name, localService: !!v.localService, default: idx === 0 });
       });
     };
+  }
+  if (IS_DESKTOP) {
+    ['Accelerometer', 'Gyroscope', 'LinearAccelerationSensor', 'AbsoluteOrientationSensor', 'RelativeOrientationSensor'].forEach(function(sn) {
+      if (typeof window[sn] === 'function') {
+        try { window[sn] = function() { throw new DOMException('Sensor not available', 'NotReadableError'); }; } catch (e) {}
+      }
+    });
   }
 })();
 `;

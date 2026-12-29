@@ -17,18 +17,18 @@ function clampNavigatorDeviceMemoryGb(rawGb) {
 }
 
 const REGION_CATALOG = {
-  IN: { country: 'IN', locale: 'en-IN', timezone: 'Asia/Kolkata', timezones: ['Asia/Kolkata'] },
-  US: { country: 'US', locale: 'en-US', timezone: 'America/New_York', timezones: ['America/New_York', 'America/Chicago', 'America/Los_Angeles'] },
-  GB: { country: 'GB', locale: 'en-GB', timezone: 'Europe/London', timezones: ['Europe/London'] },
-  DE: { country: 'DE', locale: 'de-DE', timezone: 'Europe/Berlin', timezones: ['Europe/Berlin'] },
-  CA: { country: 'CA', locale: 'en-CA', timezone: 'America/Toronto', timezones: ['America/Toronto', 'America/Vancouver'] },
-  AU: { country: 'AU', locale: 'en-AU', timezone: 'Australia/Sydney', timezones: ['Australia/Sydney', 'Australia/Melbourne'] },
-  KR: { country: 'KR', locale: 'ko-KR', timezone: 'Asia/Seoul', timezones: ['Asia/Seoul'] },
-  JP: { country: 'JP', locale: 'ja-JP', timezone: 'Asia/Tokyo', timezones: ['Asia/Tokyo'] },
-  SG: { country: 'SG', locale: 'en-SG', timezone: 'Asia/Singapore', timezones: ['Asia/Singapore'] },
-  FR: { country: 'FR', locale: 'fr-FR', timezone: 'Europe/Paris', timezones: ['Europe/Paris'] },
-  BR: { country: 'BR', locale: 'pt-BR', timezone: 'America/Sao_Paulo', timezones: ['America/Sao_Paulo'] },
-  NL: { country: 'NL', locale: 'nl-NL', timezone: 'Europe/Amsterdam', timezones: ['Europe/Amsterdam'] },
+  IN: { country: 'IN', locale: 'en-IN', timezone: 'Asia/Kolkata', timezones: ['Asia/Kolkata'], lat: 28.6139, lon: 77.2090 },
+  US: { country: 'US', locale: 'en-US', timezone: 'America/New_York', timezones: ['America/New_York', 'America/Chicago', 'America/Los_Angeles'], lat: 40.7128, lon: -74.0060 },
+  GB: { country: 'GB', locale: 'en-GB', timezone: 'Europe/London', timezones: ['Europe/London'], lat: 51.5072, lon: -0.1276 },
+  DE: { country: 'DE', locale: 'de-DE', timezone: 'Europe/Berlin', timezones: ['Europe/Berlin'], lat: 52.5200, lon: 13.4050 },
+  CA: { country: 'CA', locale: 'en-CA', timezone: 'America/Toronto', timezones: ['America/Toronto', 'America/Vancouver'], lat: 43.6532, lon: -79.3832 },
+  AU: { country: 'AU', locale: 'en-AU', timezone: 'Australia/Sydney', timezones: ['Australia/Sydney', 'Australia/Melbourne'], lat: -33.8688, lon: 151.2093 },
+  KR: { country: 'KR', locale: 'ko-KR', timezone: 'Asia/Seoul', timezones: ['Asia/Seoul'], lat: 37.5665, lon: 126.9780 },
+  JP: { country: 'JP', locale: 'ja-JP', timezone: 'Asia/Tokyo', timezones: ['Asia/Tokyo'], lat: 35.6762, lon: 139.6503 },
+  SG: { country: 'SG', locale: 'en-SG', timezone: 'Asia/Singapore', timezones: ['Asia/Singapore'], lat: 1.3521, lon: 103.8198 },
+  FR: { country: 'FR', locale: 'fr-FR', timezone: 'Europe/Paris', timezones: ['Europe/Paris'], lat: 48.8566, lon: 2.3522 },
+  BR: { country: 'BR', locale: 'pt-BR', timezone: 'America/Sao_Paulo', timezones: ['America/Sao_Paulo'], lat: -23.5505, lon: -46.6333 },
+  NL: { country: 'NL', locale: 'nl-NL', timezone: 'Europe/Amsterdam', timezones: ['Europe/Amsterdam'], lat: 52.3676, lon: 4.9041 },
 };
 
 const MOBILE_ANDROID_SCREENS = [
@@ -479,6 +479,68 @@ function resolveScreenGeometry(preset, seed = 1) {
   return { screenWidth: w, screenHeight: h, viewportWidth: w, viewportHeight: Math.max(480, h - bar), isMobile: true };
 }
 
+function isPrivateOrLocalIp(rawIp) {
+  const ip = String(rawIp || '').trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+  if (!ip) return true;
+  if (ip === 'localhost' || ip.endsWith('.local')) return true;
+
+  const v4 = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    const c = Number(v4[3]);
+    const d = Number(v4[4]);
+    if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && c === 0) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  if (ip.includes(':')) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('::ffff:')) {
+      return isPrivateOrLocalIp(ip.slice(7));
+    }
+    const firstHextet = ip.split(':')[0] || '';
+    if (firstHextet.startsWith('fc') || firstHextet.startsWith('fd')) return true;
+    if (/^fe[89ab][0-9a-f]?$/i.test(firstHextet)) return true;
+    if (firstHextet.startsWith('ff')) return true;
+  }
+  return false;
+}
+
+function alignPresetToEngineVersion(preset, engineVersion = '') {
+  const base = preset || {};
+  const rawVer = String(engineVersion || '').trim();
+  const fullMatch = rawVer.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)/);
+  const majorMatch = fullMatch || rawVer.match(/(\d+)/);
+  const major = majorMatch ? majorMatch[1] : '131';
+  const fullVersion = fullMatch ? fullMatch[0] : (majorMatch ? `${major}.0.0.0` : DEFAULT_UA_FULL_VERSION);
+
+  const origUa = String(base.userAgent || '');
+  const updatedUa = /Chrome\/\d+/i.test(origUa)
+    ? origUa.replace(/Chrome\/\d+(?:\.\d+)*/i, `Chrome/${major}.0.0.0`)
+    : origUa;
+  const origBrands = String(base.secChUa || CHROME_131_BRANDS);
+  const updatedBrands = origBrands
+    .replace(/"Google Chrome";v="\d+"/g, `"Google Chrome";v="${major}"`)
+    .replace(/"Chromium";v="\d+"/g, `"Chromium";v="${major}"`);
+
+  return {
+    ...base,
+    userAgent: updatedUa,
+    secChUa: updatedBrands,
+    effectiveChromeMajor: major,
+    uaFullVersion: fullVersion,
+  };
+}
+
 module.exports = {
   CHROME_131_BRANDS,
   DEFAULT_UA_FULL_VERSION,
@@ -488,6 +550,8 @@ module.exports = {
   DEVICE_PRESETS,
   WORKFLOW_PRESETS,
   clampNavigatorDeviceMemoryGb,
+  isPrivateOrLocalIp,
+  alignPresetToEngineVersion,
   pickPresetForTab,
   resolveScreenGeometry,
 };

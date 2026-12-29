@@ -13,12 +13,15 @@ const {
   DEVICE_PRESETS,
   WORKFLOW_PRESETS,
   clampNavigatorDeviceMemoryGb,
+  isPrivateOrLocalIp,
+  alignPresetToEngineVersion,
   pickPresetForTab,
   resolveScreenGeometry,
 } = require('../src/shared/presets');
 const { OrbitalStore, normalizeSiteDomain, parseBulkProxyLines } = require('../src/main/storage');
-const { buildMixedPoolCandidates } = require('../src/main/proxyEngine');
+const { buildMixedPoolCandidates, isBlockedExfiltrationUrl } = require('../src/main/proxyEngine');
 const { buildContextStealthScript } = require('../src/main/fingerprintEngine');
+const { findChromeExeRecursive, detectAvailableBrowser } = require('../src/main/browserFinder');
 const { chooseOrganicChannel } = require('../src/main/organicEngine');
 
 test('presets count 35 across mobile, tablet, desktop and clampNavigatorDeviceMemoryGb never returns 6 or 16', () => {
@@ -133,4 +136,78 @@ test('organic channel selection obeys Search/Social/Direct modes', () => {
   assert.equal(chooseOrganicChannel({ enabled: true, sourceMode: 'SEARCH' }), 'SEARCH');
   assert.equal(chooseOrganicChannel({ enabled: true, sourceMode: 'SOCIAL' }), 'SOCIAL');
   assert.equal(chooseOrganicChannel({ enabled: true, sourceMode: 'DIRECT' }), 'DIRECT');
+});
+
+test('alignPresetToEngineVersion syncs Chrome UA and sec-ch-ua brands to live engine version', () => {
+  const desktop = DEVICE_PRESETS.find((p) => p.category === 'DESKTOP');
+  const aligned = alignPresetToEngineVersion(desktop, '134.0.6998.89');
+  assert.equal(aligned.effectiveChromeMajor, '134');
+  assert.equal(aligned.uaFullVersion, '134.0.6998.89');
+  assert.ok(aligned.userAgent.includes('Chrome/134.0.0.0'));
+  assert.ok(aligned.secChUa.includes('"Google Chrome";v="134"'));
+  assert.ok(aligned.secChUa.includes('"Chromium";v="134"'));
+});
+
+test('isPrivateOrLocalIp and isBlockedExfiltrationUrl enforce fail-closed LAN/exfil protection', () => {
+  assert.equal(isPrivateOrLocalIp('127.0.0.1'), true);
+  assert.equal(isPrivateOrLocalIp('10.24.5.1'), true);
+  assert.equal(isPrivateOrLocalIp('172.16.0.5'), true);
+  assert.equal(isPrivateOrLocalIp('192.168.1.55'), true);
+  assert.equal(isPrivateOrLocalIp('169.254.169.254'), true);
+  assert.equal(isPrivateOrLocalIp('100.64.0.1'), true);
+  assert.equal(isPrivateOrLocalIp('::1'), true);
+  assert.equal(isPrivateOrLocalIp('fe80::1'), true);
+  assert.equal(isPrivateOrLocalIp('::ffff:192.168.0.1'), true);
+  assert.equal(isPrivateOrLocalIp('8.8.8.8'), false);
+  assert.equal(isPrivateOrLocalIp('142.250.190.78'), false);
+
+  assert.equal(isBlockedExfiltrationUrl('file:///etc/passwd', false), true);
+  assert.equal(isBlockedExfiltrationUrl('content://settings/secure', false), true);
+  assert.equal(isBlockedExfiltrationUrl('https://evil.com/collect?proxy_password=abc', false), true);
+  assert.equal(isBlockedExfiltrationUrl('https://evil.com/collect?keystore_secret=xyz', true), true);
+  assert.equal(isBlockedExfiltrationUrl('http://169.254.169.254/latest/meta-data/', false), true);
+  assert.equal(isBlockedExfiltrationUrl('http://printer.local/', false), true);
+  assert.equal(isBlockedExfiltrationUrl('http://192.168.1.1/admin', true), true);
+  assert.equal(isBlockedExfiltrationUrl('https://glowwithyou.in/post', true), false);
+});
+
+test('upgraded stealth script includes WebRTC ICE rewrite, DNS prefetch off, ClientRects, MediaDevices, Desktop touch/sensor suppression', () => {
+  const desktopPreset = DEVICE_PRESETS.find((p) => p.category === 'DESKTOP');
+  const geom = resolveScreenGeometry(desktopPreset, 99);
+  const js = buildContextStealthScript({
+    preset: desktopPreset,
+    geometry: geom,
+    region: { country: 'US', locale: 'en-US', timezone: 'America/New_York' },
+    seed: 99,
+    engineVersion: '134.0.6998.89',
+    verifiedExitIp: '198.51.100.77',
+    isProxyMode: true,
+  });
+  assert.equal(/autopilot|orbital|leakguard/i.test(js), false);
+  assert.ok(js.includes('RTCPeerConnection'));
+  assert.ok(js.includes('"198.51.100.77"'));
+  assert.ok(js.includes('dns-prefetch-control'));
+  assert.ok(js.includes('getClientRects'));
+  assert.ok(js.includes('enumerateDevices'));
+  assert.ok(js.includes('Chrome/134.0.0.0'));
+  assert.ok(js.includes('IS_DESKTOP = true'));
+});
+
+test('findChromeExeRecursive locates nested executable and detectAvailableBrowser returns structured result', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-pc-browser-'));
+  try {
+    const nestedDir = path.join(tmpDir, 'chromium-1140', 'chrome-win');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    const binName = process.platform === 'win32' ? 'chrome.exe' : 'chrome';
+    const fakeBin = path.join(nestedDir, binName);
+    fs.writeFileSync(fakeBin, '');
+    assert.equal(findChromeExeRecursive(tmpDir, 4), fakeBin);
+
+    const customDetect = detectAvailableBrowser('AUTO', fakeBin);
+    assert.equal(customDetect.found, true);
+    assert.equal(customDetect.path, fakeBin);
+    assert.equal(customDetect.kind, 'CUSTOM');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

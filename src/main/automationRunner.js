@@ -1,10 +1,10 @@
 'use strict';
 
 const crypto = require('crypto');
-const { WORKFLOW_PRESETS, REGION_CATALOG, pickPresetForTab, resolveScreenGeometry } = require('../shared/presets');
+const { WORKFLOW_PRESETS, REGION_CATALOG, pickPresetForTab, resolveScreenGeometry, isPrivateOrLocalIp, alignPresetToEngineVersion } = require('../shared/presets');
 const { normalizeSiteDomain } = require('./storage');
 const { detectAvailableBrowser } = require('./browserFinder');
-const { verifyExitIpAndRegion, buildMixedPoolCandidates } = require('./proxyEngine');
+const { verifyExitIpAndRegion, buildMixedPoolCandidates, isBlockedExfiltrationUrl } = require('./proxyEngine');
 const { buildContextStealthScript } = require('./fingerprintEngine');
 const { performOrganicEntry } = require('./organicEngine');
 
@@ -261,6 +261,12 @@ class AutomationRunner {
           args: [
             '--disable-blink-features=AutomationControlled',
             '--no-default-browser-check',
+            '--no-first-run',
+            '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+            '--enforce-webrtc-ip-minimum-interfaces',
+            '--disable-background-networking',
+            '--dns-prefetch-disable',
+            '--disable-features=AsyncDns',
             '--disable-background-timer-throttling',
             '--disable-renderer-backgrounding',
           ],
@@ -409,6 +415,10 @@ class AutomationRunner {
           try {
             const trySessId = attempt === 1 ? proxySessId : crypto.randomUUID().replace(/-/g, '').slice(0, 10);
             const res = await verifyExitIpAndRegion(proxyCandidate, trySessId);
+            if (isPrivateOrLocalIp(res.exitIp)) {
+              this.pushSessionLog(session, `Tab ${tabIndex + 1}: rejected private/local exit IP ${res.exitIp}`);
+              continue;
+            }
             const remMs = this.store.getIpCooldownRemainingMs(res.exitIp, targetUrl);
             if (remMs > 0) {
               this.pushSessionLog(session, `Tab ${tabIndex + 1}: exit IP ${res.exitIp} in 24h cooldown for ${normalizeSiteDomain(targetUrl)}, retrying...`);
@@ -430,10 +440,13 @@ class AutomationRunner {
           return;
         }
         verifiedIp = verified.exitIp;
-        region = REGION_CATALOG[verified.countryCode] || {
+        const catalogReg = REGION_CATALOG[verified.countryCode] || REGION_CATALOG.US;
+        region = {
           country: verified.countryCode,
-          locale: verified.locale,
-          timezone: verified.timezone,
+          locale: verified.locale || catalogReg.locale,
+          timezone: verified.timezone || catalogReg.timezone,
+          lat: Number.isFinite(Number(verified.lat)) ? Number(verified.lat) : catalogReg.lat,
+          lon: Number.isFinite(Number(verified.lon)) ? Number(verified.lon) : catalogReg.lon,
         };
         tabEntry.exitIp = verifiedIp;
         tabEntry.country = verified.countryCode;
@@ -450,10 +463,18 @@ class AutomationRunner {
         tabEntry.country = 'DIRECT';
       }
 
-      const preset = pickPresetForTab(category, region.country || 'US', seed, usedPresetIds);
+      const engineVersion = session.browser && typeof session.browser.version === 'function'
+        ? session.browser.version()
+        : '';
+      const rawPreset = pickPresetForTab(category, region.country || 'US', seed, usedPresetIds);
+      const preset = alignPresetToEngineVersion(rawPreset, engineVersion);
       usedPresetIds.add(preset.id);
       tabEntry.deviceName = preset.name;
       const geom = resolveScreenGeometry(preset, seed);
+
+      const hasCoords = Number.isFinite(Number(region.lat)) && Number.isFinite(Number(region.lon));
+      const geoJitterLat = ((seed % 200) - 100) * 0.0001;
+      const geoJitterLon = (((seed >> 8) % 200) - 100) * 0.0001;
 
       context = await session.browser.newContext({
         userAgent: preset.userAgent,
@@ -464,6 +485,14 @@ class AutomationRunner {
         hasTouch: !preset.category.includes('DESKTOP'),
         locale: region.locale || 'en-US',
         timezoneId: region.timezone || 'America/New_York',
+        ...(hasCoords ? {
+          geolocation: {
+            latitude: Number(region.lat) + geoJitterLat,
+            longitude: Number(region.lon) + geoJitterLon,
+            accuracy: 35 + (seed % 40),
+          },
+          permissions: ['geolocation'],
+        } : {}),
         proxy: proxyLaunchConfig,
         extraHTTPHeaders: {
           'Accept-Language': `${region.locale || 'en-US'},${(region.locale || 'en').split('-')[0]};q=0.9`,
@@ -471,7 +500,36 @@ class AutomationRunner {
       });
       session.contexts.add(context);
 
-      const initJs = buildContextStealthScript({ preset, geometry: geom, region, seed });
+      const isProxyActive = Boolean(proxyCandidate);
+      await context.route('**/*', async (route) => {
+        try {
+          const req = route.request();
+          if (isBlockedExfiltrationUrl(req.url(), isProxyActive)) {
+            await route.abort('blockedbyclient');
+            return;
+          }
+          const hdrs = req.headers();
+          if (hdrs && Object.prototype.hasOwnProperty.call(hdrs, 'x-requested-with')) {
+            const cleaned = { ...hdrs };
+            delete cleaned['x-requested-with'];
+            await route.continue({ headers: cleaned });
+            return;
+          }
+          await route.continue();
+        } catch {
+          try { await route.continue(); } catch {}
+        }
+      });
+
+      const initJs = buildContextStealthScript({
+        preset,
+        geometry: geom,
+        region,
+        seed,
+        engineVersion,
+        verifiedExitIp: isProxyActive ? verifiedIp : '',
+        isProxyMode: isProxyActive,
+      });
       await context.addInitScript(initJs);
       const page = await context.newPage();
 

@@ -3,7 +3,7 @@
 const net = require('net');
 const tls = require('tls');
 const https = require('https');
-const { REGION_CATALOG } = require('../shared/presets');
+const { REGION_CATALOG, isPrivateOrLocalIp } = require('../shared/presets');
 const { normalizeSiteDomain } = require('./storage');
 
 const SERVER_FREE_PROXY_URL = 'https://orbital.surajitunseen.in/freeproxy-api.php';
@@ -212,17 +212,56 @@ async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 18000) {
   if (!info || !info.ip || info.success === false) {
     throw new Error(info && info.message ? info.message : 'Failed to resolve exit IP');
   }
+  const exitIp = String(info.ip).trim();
+  if (isPrivateOrLocalIp(exitIp)) {
+    throw new Error(`Rejected private or local exit IP: ${exitIp}`);
+  }
   const cc = String(info.country_code || proxy.country || 'US').toUpperCase();
   const reg = REGION_CATALOG[cc] || REGION_CATALOG.US;
+  const latNum = Number(info.latitude);
+  const lonNum = Number(info.longitude);
   return {
-    exitIp: String(info.ip).trim(),
+    exitIp,
     countryCode: cc,
     city: String(info.city || proxy.city || ''),
     timezone: (info.timezone && info.timezone.id) ? String(info.timezone.id) : reg.timezone,
     locale: reg.locale,
+    lat: Number.isFinite(latNum) && info.latitude !== null && info.latitude !== '' ? latNum : reg.lat,
+    lon: Number.isFinite(lonNum) && info.longitude !== null && info.longitude !== '' ? lonNum : reg.lon,
     username: creds.username,
     password: creds.password,
   };
+}
+
+function isBlockedExfiltrationUrl(urlStr, isProxyMode = false) {
+  const raw = String(urlStr || '').trim();
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  if (lower.startsWith('file://') || lower.startsWith('content://')) {
+    return true;
+  }
+  if (lower.includes('proxy_password=') || lower.includes('keystore_secret=')) {
+    return true;
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    return parsed.protocol === 'file:' || parsed.protocol === 'content:';
+  }
+  const host = String(parsed.hostname || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.local') || host === '169.254.169.254' || host === 'metadata.google.internal') {
+    return true;
+  }
+  if (isProxyMode && (net.isIP(host) !== 0 || isPrivateOrLocalIp(host))) {
+    // Block RFC1918/loopback/link-local targets when proxied so web pages cannot probe local LAN
+    if (isPrivateOrLocalIp(host)) return true;
+  }
+  return false;
 }
 
 async function fetchServerFreeProxies() {
@@ -347,6 +386,7 @@ module.exports = {
   buildEffectiveProxyCredentials,
   testProxyProfile,
   verifyExitIpAndRegion,
+  isBlockedExfiltrationUrl,
   fetchServerFreeProxies,
   buildMixedPoolCandidates,
   getPoolKeyForProxy,

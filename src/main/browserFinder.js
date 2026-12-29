@@ -4,6 +4,43 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
+function findChromeExeRecursive(dir, maxDepth = 4) {
+  if (!dir || maxDepth < 0 || !fs.existsSync(dir)) return '';
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return '';
+  }
+  const targetNames = process.platform === 'win32' ? ['chrome.exe'] : ['chrome'];
+  for (const entry of entries) {
+    if (entry.isFile() && targetNames.includes(entry.name.toLowerCase())) {
+      return path.join(dir, entry.name);
+    }
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      const hit = findChromeExeRecursive(path.join(dir, entry.name), maxDepth - 1);
+      if (hit) return hit;
+    }
+  }
+  return '';
+}
+
+function findDedicatedBundledBrowser() {
+  const roots = [
+    process.resourcesPath ? path.join(process.resourcesPath, 'browsers') : '',
+    path.join(__dirname, '../../.bundled-browsers'),
+  ].filter(Boolean);
+  for (const r of roots) {
+    const exe = findChromeExeRecursive(r, 4);
+    if (exe && fs.existsSync(exe)) {
+      return { label: 'Orbital Dedicated Chromium (Isolated)', path: exe, kind: 'BUNDLED' };
+    }
+  }
+  return null;
+}
+
 function getCandidateExecutablePaths() {
   if (process.platform === 'win32') {
     const local = process.env.LOCALAPPDATA || '';
@@ -40,19 +77,20 @@ function detectAvailableBrowser(preference = 'AUTO', customPath = '') {
   if (customPath && fs.existsSync(customPath)) {
     return { found: true, label: 'Custom Browser', path: customPath, kind: 'CUSTOM' };
   }
-  const systemList = getCandidateExecutablePaths().filter((c) => fs.existsSync(c.path));
+  const bundled = findDedicatedBundledBrowser();
   const pw = findPlaywrightCachedChromium();
-  const all = pw ? [...systemList, pw] : systemList;
+  const systemList = getCandidateExecutablePaths().filter((c) => fs.existsSync(c.path));
+  const all = [bundled, pw, ...systemList].filter(Boolean);
 
   if (!all.length) {
     return { found: false, label: 'No Chromium/Chrome found', path: '', kind: 'NONE', all: [] };
   }
 
-  let picked = all[0];
+  let picked = all[0]; // Prefer Orbital Dedicated Bundled Chromium first!
   if (preference === 'EDGE') {
     picked = all.find((x) => x.kind === 'EDGE') || picked;
   } else if (preference === 'CHROMIUM') {
-    picked = all.find((x) => x.kind === 'CHROMIUM') || picked;
+    picked = all.find((x) => x.kind === 'BUNDLED' || x.kind === 'CHROMIUM') || picked;
   } else if (preference === 'CHROME') {
     picked = all.find((x) => x.kind === 'CHROME') || picked;
   }
@@ -87,6 +125,8 @@ function installPlaywrightChromium(onProgress) {
 }
 
 module.exports = {
+  findChromeExeRecursive,
+  findDedicatedBundledBrowser,
   detectAvailableBrowser,
   installPlaywrightChromium,
 };
