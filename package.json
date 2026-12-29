@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/core.test.mjs",
-    "dist:win": "electron-builder --win nsis portable --x64",
+    "dist:win": "electron-builder --win nsis portable --x64 --publish never",
     "build": "pnpm test && pnpm dist:win"
   },
   "dependencies": {

@@ -33,7 +33,7 @@ jobs:
         run: node --test tests/core.test.mjs
 
       - name: Build Windows NSIS Setup & Portable EXE
-        run: pnpm exec electron-builder --win nsis portable --x64
+        run: pnpm exec electron-builder --win nsis portable --x64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
