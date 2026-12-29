@@ -21,7 +21,6 @@
   "build": {
     "appId": "com.orbital.desktop",
     "productName": "Orbital",
-    "artifactName": "Orbital-${version}-${arch}-${env.BUILD_KIND}.${ext}",
     "directories": {
       "buildResources": "build",
       "output": "dist"
