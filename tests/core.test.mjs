@@ -30,7 +30,7 @@ const { buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltratio
 const { buildContextStealthScript } = require('../src/main/fingerprintEngine');
 const { findChromeExeRecursive, detectAvailableBrowser } = require('../src/main/browserFinder');
 const { chooseOrganicChannel, OrganicNoRepeatGuard, OrganicTimingEngine, OrganicBehaviourDepth, DAY_NIGHT_HOURLY_WEIGHTS } = require('../src/main/organicEngine');
-const { AutomationRunner, ConsecutiveFailureTracker, classifyPostLength, rollSessionBudget, pickBackNavigationMode } = require('../src/main/automationRunner');
+const { AutomationRunner, ConsecutiveFailureTracker, AUXILIARY_REFERENCE_URLS, computeHourlyPacingMultiplier, normalizeWorkflowStepWaits, classifyPostLength, rollSessionBudget, pickBackNavigationMode } = require('../src/main/automationRunner');
 
 test('presets count 35 across mobile, tablet, desktop and clampNavigatorDeviceMemoryGb never returns 6 or 16', () => {
   assert.equal(DEVICE_PRESETS.length, 35);
@@ -384,4 +384,19 @@ test('OrganicTimingEngine lognormal + >=20% gap, unique scroll depth, Consecutiv
   assert.equal(classifyPostLength(3500).label, 'large');
   assert.ok(rollSessionBudget(123).targetMs >= 180000);
   assert.ok(['BROWSER_BACK', 'SWIPE_BACK', 'LINK_AND_RETURN', 'SYSTEM_BACK'].includes(pickBackNavigationMode(42)));
+});
+
+test('RunRandomizer wait normalization, 24h Day/Night pacing multiplier & auxiliary reference URLs', () => {
+  assert.ok(computeHourlyPacingMultiplier(3) > computeHourlyPacingMultiplier(19));
+  assert.ok(AUXILIARY_REFERENCE_URLS.every((u) => u.startsWith('https://')));
+
+  const steps = [
+    { label: 'Randomized Waits 10-30s' },
+    { label: 'Scroll 40%' },
+    { label: 'Randomized Waits 10-25s' },
+    { label: 'Randomized Waits 10-25s' },
+  ];
+  const map = normalizeWorkflowStepWaits(steps);
+  assert.equal(map.size, 3);
+  assert.ok(map.get(0) >= map.get(2) && map.get(0) >= map.get(3));
 });

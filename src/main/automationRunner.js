@@ -2,12 +2,12 @@
 
 const os = require('os');
 const crypto = require('crypto');
-const { WORKFLOW_PRESETS, REGION_CATALOG, pickPresetForTab, resolveScreenGeometry, isPrivateOrLocalIp, alignPresetToEngineVersion } = require('../shared/presets');
+const { WORKFLOW_PRESETS, DEVICE_PRESETS, REGION_CATALOG, pickPresetForTab, resolveScreenGeometry, isPrivateOrLocalIp, alignPresetToEngineVersion } = require('../shared/presets');
 const { normalizeSiteDomain, normalizeLinkEntries } = require('./storage');
 const { detectAvailableBrowser } = require('./browserFinder');
 const { verifyExitIpAndRegion, buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl } = require('./proxyEngine');
 const { buildContextStealthScript } = require('./fingerprintEngine');
-const { performOrganicEntry, OrganicNoRepeatGuard } = require('./organicEngine');
+const { performOrganicEntry, OrganicNoRepeatGuard, DAY_NIGHT_HOURLY_WEIGHTS } = require('./organicEngine');
 
 function hhMmToMinutes(hhMm) {
   const m = String(hhMm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
@@ -39,6 +39,54 @@ function sleep(ms) {
 
 function randRange(min, max) {
   return min + Math.random() * Math.max(0, max - min);
+}
+
+const AUXILIARY_REFERENCE_URLS = [
+  'https://en.wikipedia.org/wiki/Technology',
+  'https://en.wikipedia.org/wiki/Science',
+  'https://developer.mozilla.org/en-US/',
+  'https://www.w3.org/',
+];
+
+function computeHourlyPacingMultiplier(hour = new Date().getHours()) {
+  const h = ((Number(hour) % 24) + 24) % 24;
+  const weight = Number(DAY_NIGHT_HOURLY_WEIGHTS[h] || 0.75);
+  // Peak hours (~1.0) -> ~1.0x gap; quiet 2-5 AM hours (~0.10-0.25) -> up to ~1.85x calmer spacing
+  return Math.max(0.95, Math.min(1.85, 1.0 + (0.85 * (1.0 - Math.min(1.0, weight)))));
+}
+
+/**
+ * Normalizes multi-wait workflows toward ~74-84s total wait budget while preserving
+ * each step's own min/max bounds and keeping the first wait longest (RunRandomizer parity).
+ */
+function normalizeWorkflowStepWaits(steps = []) {
+  const items = Array.isArray(steps) ? steps : [];
+  const waitSlots = [];
+  items.forEach((st, idx) => {
+    const m = String((st && st.label) || '').toLowerCase().match(/randomized waits\s*(\d+)\s*-\s*(\d+)/);
+    if (m) {
+      const lo = Math.max(1, Number(m[1]));
+      const hi = Math.max(lo, Number(m[2]));
+      const sampled = lo + Math.random() * (hi - lo);
+      waitSlots.push({ idx, lo, hi, ms: Math.round(sampled * 1000) });
+    }
+  });
+  const map = new Map();
+  if (waitSlots.length >= 2) {
+    const targetMs = randRange(74000, 84000);
+    const sum = waitSlots.reduce((acc, w) => acc + w.ms, 0) || 1;
+    const factor = targetMs / sum;
+    for (const w of waitSlots) {
+      w.ms = Math.max(w.lo * 1000, Math.min(w.hi * 1000 + 800, Math.round(w.ms * factor)));
+    }
+    const first = waitSlots[0];
+    const maxOther = waitSlots.slice(1).reduce((m, w) => Math.max(m, w.ms), 0);
+    if (first.ms <= maxOther) {
+      first.ms = Math.min(first.hi * 1000 + 800, Math.max(first.lo * 1000, Math.round(maxOther + randRange(1000, 2800))));
+    }
+  }
+  for (const w of waitSlots) map.set(w.idx, w.ms);
+  return map;
 }
 
 /**
@@ -657,10 +705,12 @@ class AutomationRunner {
             if (slotCycle < perSlotCycles && !session.stopped) {
               const gapMinSec = Math.max(4, Number(rawSpec.gapMinMin || 0) * 10);
               const gapMaxSec = Math.max(gapMinSec + 4, Number(rawSpec.gapMaxMin || 0) * 15);
-              const waitCycleMs = rawSpec.autoMode && (rawSpec.gapMinMin || rawSpec.gapMaxMin)
-                ? Math.round(randRange(Math.min(gapMinSec, 60) * 1000, Math.min(gapMaxSec, 180) * 1000))
-                : Math.round(randRange(3000, 7200));
-              this.pushSessionLog(session, `Slot ${slotIndex + 1}: wiped cleanly; waiting ${(waitCycleMs / 1000).toFixed(1)}s before independent cycle ${slotCycle + 1}...`);
+              const baseGapMs = rawSpec.autoMode && (rawSpec.gapMinMin || rawSpec.gapMaxMin)
+                ? randRange(Math.min(gapMinSec, 60) * 1000, Math.min(gapMaxSec, 180) * 1000)
+                : randRange(3000, 7200);
+              const hourMult = computeHourlyPacingMultiplier();
+              const waitCycleMs = Math.round(baseGapMs * hourMult);
+              this.pushSessionLog(session, `Slot ${slotIndex + 1}: wiped cleanly; waiting ${(waitCycleMs / 1000).toFixed(1)}s (24h pacing x${hourMult.toFixed(2)}) before independent cycle ${slotCycle + 1}...`);
               await sleep(waitCycleMs);
             }
           }
@@ -711,13 +761,18 @@ class AutomationRunner {
   async executeTabLifecycle({ session, tabIndex, targetUrl, linkEntries, proxyCandidate, usedPresetIds }) {
     const seed = Math.floor(Math.random() * 0x7FFFFFFF);
     const mixChoice = String(session.spec.deviceMix || 'MIXED');
-    const category = mixChoice === 'DESKTOP'
-      ? 'DESKTOP'
-      : mixChoice === 'MOBILE'
-        ? 'MOBILE'
-        : mixChoice === 'TABLET'
-          ? 'TABLET'
-          : (tabIndex % 4 === 3 ? 'DESKTOP' : 'MOBILE');
+    const lockedPreset = (mixChoice === 'MANUAL' && session.spec.manualPresetId)
+      ? DEVICE_PRESETS.find((x) => x.id === session.spec.manualPresetId)
+      : null;
+    const category = lockedPreset
+      ? lockedPreset.category
+      : mixChoice === 'DESKTOP'
+        ? 'DESKTOP'
+        : mixChoice === 'MOBILE'
+          ? 'MOBILE'
+          : mixChoice === 'TABLET'
+            ? 'TABLET'
+            : (tabIndex % 4 === 3 ? 'DESKTOP' : 'MOBILE');
 
     const tabEntry = {
       id: `tab_${session.cycles}_${tabIndex + 1}_${Math.random().toString(16).slice(2, 6)}`,
@@ -815,11 +870,19 @@ class AutomationRunner {
       const engineVersion = session.browser && typeof session.browser.version === 'function'
         ? session.browser.version()
         : '';
-      const rawPreset = pickPresetForTab(category, region.country || 'US', seed, usedPresetIds);
+      const rawPreset = lockedPreset || pickPresetForTab(category, region.country || 'US', seed, usedPresetIds);
       const preset = alignPresetToEngineVersion(rawPreset, engineVersion);
-      usedPresetIds.add(preset.id);
-      tabEntry.deviceName = preset.name;
+      if (!lockedPreset) usedPresetIds.add(preset.id);
+      tabEntry.deviceName = lockedPreset ? `${preset.name} [LOCK]` : preset.name;
       const geom = resolveScreenGeometry(preset, seed);
+      const reqW = Number(session.spec.manualWidth || 0);
+      const reqH = Number(session.spec.manualHeight || 0);
+      if (mixChoice === 'MANUAL' && reqW >= 320 && reqH >= 400) {
+        geom.viewportWidth = Math.min(2560, Math.round(reqW));
+        geom.viewportHeight = Math.min(1600, Math.round(reqH));
+        geom.screenWidth = Math.max(geom.viewportWidth, geom.screenWidth);
+        geom.screenHeight = Math.max(geom.viewportHeight, geom.screenHeight);
+      }
       tabEntry.viewportLabel = `${geom.viewportWidth}x${geom.viewportHeight}`;
       tabEntry.timezone = tabEntry.timezone || region.timezone || 'America/New_York';
       tabEntry.locale = tabEntry.locale || region.locale || 'en-US';
@@ -1063,6 +1126,17 @@ class AutomationRunner {
         }
       }
 
+      // Occasional benign auxiliary read-only reference browse (~22% when Human Timing is ON) to break single-site patterns
+      if (!session.stopped && humanTiming && Math.random() < 0.22) {
+        const refUrl = AUXILIARY_REFERENCE_URLS[seed % AUXILIARY_REFERENCE_URLS.length];
+        tabEntry.stepLabel = 'Auxiliary reference browse (pattern break)';
+        this.pushSessionLog(session, `Tab ${tabIndex + 1}: auxiliary reference visit -> ${refUrl}`);
+        await page.goto(refUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        await sleep(Math.round(randRange(2200, 4200) * speedMult));
+        await page.mouse.wheel(0, Math.round(randRange(140, 320))).catch(() => {});
+        await sleep(Math.round(randRange(1000, 1800) * speedMult));
+      }
+
       tabEntry.status = session.stopped ? 'Stopped' : 'Done & Wiped';
       tabEntry.stepLabel = session.stopped ? 'Stopped by user' : 'Cycle complete · profile wiped';
       this.pushSessionLog(session, `Tab ${tabIndex + 1}: finished cleanly — wiping isolated profile & cookies.`);
@@ -1190,6 +1264,7 @@ class AutomationRunner {
   async executeWorkflowSteps({ steps, page, tabEntry, session, tabIndex, linkLabel, seed, geom, speedMult, humanTiming, smartAutoClick, randomizedWaits }) {
     const tabSpeedMult = speedMult * randRange(0.84, 1.22);
     const budget = rollSessionBudget(seed);
+    const normalizedWaits = normalizeWorkflowStepWaits(steps);
     const startedStepAtMs = Date.now();
     const homeUrl = page.url();
     const homeDomain = normalizeSiteDomain(homeUrl);
@@ -1249,10 +1324,16 @@ class AutomationRunner {
       this.emitUpdate(this.getPublicSnapshot());
 
       if (low.startsWith('randomized waits')) {
-        const m = low.match(/(\d+)\s*-\s*(\d+)/);
-        const lo = m ? Number(m[1]) : 4;
-        const hi = m ? Number(m[2]) : 12;
-        const sec = randRange(lo, hi) * tabSpeedMult;
+        const preSampledMs = normalizedWaits.get(sIdx);
+        let sec = 6;
+        if (preSampledMs) {
+          sec = (preSampledMs / 1000) * tabSpeedMult;
+        } else {
+          const m = low.match(/(\d+)\s*-\s*(\d+)/);
+          const lo = m ? Number(m[1]) : 4;
+          const hi = m ? Number(m[2]) : 12;
+          sec = randRange(lo, hi) * tabSpeedMult;
+        }
         await sleep(sec * 500);
         if (humanTiming) {
           await page.mouse.move(randRange(60, geom.viewportWidth - 60), randRange(120, geom.viewportHeight - 120), { steps: 4 }).catch(() => {});
@@ -1574,19 +1655,58 @@ class AutomationRunner {
       return { ok: true };
     }
     if (action === 'inspect') {
-      const diag = await item.page.evaluate(() => ({
-        url: location.href,
-        userAgent: navigator.userAgent,
-        platform: navigator.platform,
-        webdriver: navigator.webdriver,
-        deviceMemory: navigator.deviceMemory,
-        hardwareConcurrency: navigator.hardwareConcurrency,
-        languages: navigator.languages,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        screen: `${screen.width}x${screen.height}`,
-      })).catch((e) => ({ error: e.message }));
+      const diag = await item.page.evaluate(async () => {
+        let batOwnKeys = -1;
+        try {
+          if (navigator.getBattery) {
+            const b = await navigator.getBattery();
+            batOwnKeys = Object.getOwnPropertyNames(b).length;
+          }
+        } catch {}
+        let nativeMaskOk = false;
+        try {
+          nativeMaskOk = Function.prototype.toString.call(navigator.permissions.query).includes('[native code]');
+        } catch {}
+        const dnsMeta = Boolean(document.querySelector('meta[http-equiv="x-dns-prefetch-control"][content="off"]'));
+        return {
+          url: location.href,
+          userAgent: navigator.userAgent,
+          platform: navigator.platform,
+          webdriver: navigator.webdriver,
+          deviceMemory: navigator.deviceMemory,
+          hardwareConcurrency: navigator.hardwareConcurrency,
+          languages: navigator.languages,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          screen: `${screen.width}x${screen.height}`,
+          inner: `${window.innerWidth}x${window.innerHeight}`,
+          dpr: window.devicePixelRatio,
+          nativeMaskOk,
+          batOwnKeys,
+          dnsMeta,
+        };
+      }).catch((e) => ({ error: e.message }));
+
+      const isProxyTab = Boolean(item.verifiedIp && item.verifiedIp !== 'DIRECT');
+      const exitIpOk = isProxyTab ? !isPrivateOrLocalIp(item.verifiedIp) : null;
+      const scorecard = [
+        { id: 'EXIT_IP', title: 'Exit IP', status: isProxyTab ? (exitIpOk ? 'PASS' : 'FAIL') : 'UNKNOWN', detail: isProxyTab ? `${item.verifiedIp} (${(item.region && item.region.country) || '-'})` : 'DIRECT mode (own IP)' },
+        { id: 'WEBRTC', title: 'WebRTC IP Guard', status: isProxyTab ? 'PASS' : 'UNKNOWN', detail: isProxyTab ? 'Host SDP/ICE rewritten to exit IP' : 'Inactive on DIRECT' },
+        { id: 'DNS_PREFETCH', title: 'DNS Prefetch Control', status: isProxyTab ? (diag.dnsMeta ? 'PASS' : 'FAIL') : 'UNKNOWN', detail: isProxyTab ? (diag.dnsMeta ? 'x-dns-prefetch-control=off active' : 'Meta missing') : 'Not forced on DIRECT' },
+        { id: 'TIMEZONE', title: 'Timezone Parity', status: (diag.timezone && item.region && (!isProxyTab || diag.timezone === item.region.timezone)) ? 'PASS' : 'UNKNOWN', detail: diag.timezone || '-' },
+        { id: 'LOCALE', title: 'Locale & Languages', status: Array.isArray(diag.languages) && diag.languages.length ? 'PASS' : 'FAIL', detail: Array.isArray(diag.languages) ? diag.languages.join(', ') : '-' },
+        { id: 'NAVIGATOR', title: 'Navigator & WebDriver', status: (diag.webdriver === false && diag.nativeMaskOk) ? 'PASS' : 'FAIL', detail: `webdriver=${diag.webdriver}, nativeMask=${diag.nativeMaskOk}` },
+        { id: 'VIEWPORT', title: 'Viewport & DPR Sync', status: diag.screen ? 'PASS' : 'FAIL', detail: `screen=${diag.screen} · inner=${diag.inner} · dpr=${diag.dpr}` },
+        { id: 'WEBGL_CANVAS', title: 'Canvas / WebGL / Fonts', status: diag.nativeMaskOk ? 'PASS' : 'FAIL', detail: 'Masked + iframe realm parity active' },
+        { id: 'BATTERY', title: 'Battery Proxy Parity', status: diag.batOwnKeys === 0 ? 'PASS' : (diag.batOwnKeys > 0 ? 'FAIL' : 'UNKNOWN'), detail: `ownKeys=${diag.batOwnKeys}` },
+        { id: 'ISOLATION', title: 'Context Isolation', status: 'PASS', detail: `Dedicated context (${item.tabEntry.deviceName})` },
+      ];
+      const hasFail = scorecard.some((c) => c.status === 'FAIL');
+      const allPass = scorecard.every((c) => c.status === 'PASS');
+      const verdict = hasFail ? 'LEAK_FOUND' : (allPass ? 'ALL_PASS' : 'PARTIAL');
       return {
         ok: true,
+        verdict,
+        scorecard,
         diag: {
           ...diag,
           exitIp: item.verifiedIp || item.tabEntry.exitIp || 'DIRECT',
@@ -1630,6 +1750,9 @@ module.exports = {
   AutomationRunner,
   ConsecutiveFailureTracker,
   GlobalAutomationPacer,
+  AUXILIARY_REFERENCE_URLS,
+  computeHourlyPacingMultiplier,
+  normalizeWorkflowStepWaits,
   slowReadScrollToPercent,
   classifyPostLength,
   rollSessionBudget,

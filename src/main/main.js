@@ -35,6 +35,13 @@ function getFullPayload() {
     browser,
     workflowPresets: WORKFLOW_PRESETS,
     devicePresetsCount: DEVICE_PRESETS.length,
+    devicePresets: DEVICE_PRESETS.map((p) => ({
+      id: p.id,
+      name: p.name,
+      category: p.category,
+      width: p.screenWidth,
+      height: p.screenHeight,
+    })),
     organicCurveWeights: DAY_NIGHT_HOURLY_WEIGHTS,
     systemInfo: { totalMemMb, freeMemMb, ramUsedPct, cpus: os.cpus().length },
   };

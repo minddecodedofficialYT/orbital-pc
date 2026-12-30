@@ -494,6 +494,9 @@
       windowStartTime: $('auto-win-start').value.trim() || '10:00',
       windowEndTime: $('auto-win-end').value.trim() || '14:00',
       deviceMix: $('auto-device-mix').value,
+      manualPresetId: $('auto-manual-preset').value || '',
+      manualWidth: Number($('auto-manual-width').value || 412),
+      manualHeight: Number($('auto-manual-height').value || 892),
       visibleBrowser: $('auto-visible-browser').checked,
       refreshMinSec: Number($('auto-refresh-min').value || 25),
       refreshMaxSec: Number($('auto-refresh-max').value || 60),
@@ -555,6 +558,9 @@
     $('sch-preset').value = baseSpec.workflowPresetId || 'ADS_WALA';
     $('sch-custom-js').value = baseSpec.customJs || '';
     $('sch-device-mix').value = baseSpec.deviceMix || 'MIXED';
+    populateManualPresetSelect('sch-manual-preset', baseSpec.manualPresetId || '');
+    $('sch-manual-width').value = String(baseSpec.manualWidth || 412);
+    $('sch-manual-height').value = String(baseSpec.manualHeight || 892);
     $('sch-tabs').value = String(baseSpec.tabCount || 3);
     if ($('sch-tabs')._syncDotted) $('sch-tabs')._syncDotted();
     $('sch-auto-mode').checked = Boolean(baseSpec.autoMode);
@@ -596,6 +602,7 @@
     $('sch-auto-win-row').classList.toggle('hidden', tm !== 'AUTO_WINDOW');
     $('sch-interval-row').classList.toggle('hidden', tm !== 'INTERVAL');
     $('sch-custom-js-wrap').classList.toggle('hidden', $('sch-mode').value !== 'CUSTOM_JS');
+    $('sch-manual-device-wrap').classList.toggle('hidden', $('sch-device-mix').value !== 'MANUAL');
     $('sch-auto-mode-box').classList.toggle('hidden', !$('sch-auto-mode').checked);
     $('sch-pool-ticks').classList.toggle('hidden', $('sch-routing-mode').value === 'DIRECT');
     $('sch-other-folders-ticks').classList.toggle('hidden', $('sch-routing-mode').value === 'DIRECT');
@@ -715,6 +722,8 @@
       return `<label class="tick-chip"><input type="checkbox" class="other-folder-tick" value="${escapeHtml(folder)}" ${prevChecked.has(folder) ? 'checked' : ''} /> ${escapeHtml(folder)} (${cnt})</label>`;
     }).join('');
     renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, routingMode !== 'DIRECT' && $('pool-free').checked);
+    populateManualPresetSelect('auto-manual-preset', $('auto-manual-preset').value || '');
+    $('auto-manual-device-wrap').classList.toggle('hidden', $('auto-device-mix').value !== 'MANUAL');
 
     const single = selectedSingleProxyId ? proxies.find((p) => p.id === selectedSingleProxyId) : null;
     if (single) {
@@ -732,6 +741,15 @@
     renderSessionsScreen();
     renderSchedulesScreen();
     renderReportsAndSettings();
+  }
+
+  function populateManualPresetSelect(selectId, selectedId = '') {
+    const sel = $(selectId);
+    if (!sel) return;
+    const list = (appData && appData.devicePresets) || [];
+    const curVal = selectedId || sel.value || (list[0] ? list[0].id : '');
+    sel.innerHTML = list.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${p.category} · ${p.width}×${p.height})</option>`).join('');
+    if (curVal) sel.value = curVal;
   }
 
   function renderProxyScreen() {
@@ -769,10 +787,13 @@
       const isSel = selectedSingleProxyId === p.id;
       const badgeCls = p.lastTestStatus === 'REACHABLE' ? 'green' : (p.lastTestStatus === 'UNTESTED' ? 'amber' : 'red');
       const statusText = p.lastLatencyMs ? `${p.lastTestStatus} (${p.lastLatencyMs}ms)` : p.lastTestStatus;
+      const slowBadge = (p.lastTestStatus === 'REACHABLE' && Number(p.lastLatencyMs || 0) > 3500)
+        ? '<span class="badge amber">Slow</span>'
+        : '';
       return `
         <div class="proxy-row ${isSel ? 'selected' : ''}" data-pid="${escapeHtml(p.id)}">
           <div>
-            <strong>${escapeHtml(p.profileName)}</strong> ${isSel ? '<span class="badge">Selected</span>' : ''}
+            <strong>${escapeHtml(p.profileName)}</strong> ${isSel ? '<span class="badge">Selected</span>' : ''} ${slowBadge}
             <div class="muted">${escapeHtml(p.protocol)} · ${escapeHtml(p.host)}:${p.port}${p.country ? ` · ${escapeHtml(p.country)}` : ''}${p.lastExitIp ? ` · Exit ${escapeHtml(p.lastExitIp)}` : ''}</div>
           </div>
           <div class="row-gap">
@@ -819,6 +840,7 @@
       return proxies.filter((p) => {
         if (p.section !== 'FREE') return false;
         if (activeFreeFilter === 'ACTIVE') return p.lastTestStatus === 'REACHABLE';
+        if (activeFreeFilter === 'SLOW') return p.lastTestStatus === 'REACHABLE' && Number(p.lastLatencyMs || 0) > 3500;
         if (activeFreeFilter === 'BLACKLISTED') return p.lastTestStatus === 'BLACKLISTED';
         return p.lastTestStatus !== 'REACHABLE' && p.lastTestStatus !== 'BLACKLISTED';
       });
@@ -988,6 +1010,8 @@
           ['Timezone / Locale', curTab ? `${curTab.timezone} · ${curTab.locale}` : '-'],
           ['Total Session Data', formatBytesShort(curSes.dataBytes)],
         ];
+        $('env-check-verdict').textContent = 'Network Diagnostics';
+        $('env-check-verdict').className = 'badge';
         $('env-check-grid').innerHTML = items.map(([k, v]) => `
           <div class="env-cell"><strong style="color:var(--primary);">${escapeHtml(k)}</strong><div>${escapeHtml(v)}</div></div>
         `).join('');
@@ -1000,6 +1024,8 @@
           `Tab ${i + 1} (${t.country || '-'})`,
           `${t.deviceName || 'Preset'} · ${t.exitIp} · ${t.status}`,
         ]);
+        $('env-check-verdict').textContent = 'Session Mix Sheet';
+        $('env-check-verdict').className = 'badge';
         $('env-check-grid').innerHTML = items.map(([k, v]) => `
           <div class="env-cell"><strong style="color:var(--primary);">${escapeHtml(k)}</strong><div>${escapeHtml(v)}</div></div>
         `).join('');
@@ -1497,10 +1523,14 @@
       document.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('active', x === b));
       $('routing-pool-controls').classList.toggle('hidden', routingMode === 'DIRECT');
       renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, routingMode !== 'DIRECT' && $('pool-free').checked);
+    populateManualPresetSelect('auto-manual-preset', $('auto-manual-preset').value || '');
+    $('auto-manual-device-wrap').classList.toggle('hidden', $('auto-device-mix').value !== 'MANUAL');
     };
   });
   $('pool-free').onchange = () => {
     renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, routingMode !== 'DIRECT' && $('pool-free').checked);
+    populateManualPresetSelect('auto-manual-preset', $('auto-manual-preset').value || '');
+    $('auto-manual-device-wrap').classList.toggle('hidden', $('auto-device-mix').value !== 'MANUAL');
   };
   $('sch-pool-free').onchange = () => {
     renderFreeCountryChips('sch-free-countries-wrap', schSelectedFreeCountries, $('sch-routing-mode').value !== 'DIRECT' && $('sch-pool-free').checked);
@@ -1609,9 +1639,14 @@
   $('btn-save-schedule-from-auto').onclick = () => openScheduleEditor(null, buildCurrentAutomationSpec());
   $('btn-open-add-schedule').onclick = () => openScheduleEditor(null, null);
 
-  ['sch-timing-mode', 'sch-mode', 'sch-auto-mode', 'sch-routing-mode'].forEach((id) => {
+  ['sch-timing-mode', 'sch-mode', 'sch-device-mix', 'sch-auto-mode', 'sch-routing-mode'].forEach((id) => {
     $(id).onchange = syncScheduleModalVisibility;
   });
+  $('auto-device-mix').onchange = () => {
+    const isManual = $('auto-device-mix').value === 'MANUAL';
+    $('auto-manual-device-wrap').classList.toggle('hidden', !isManual);
+    if (isManual) populateManualPresetSelect('auto-manual-preset');
+  };
 
   $('btn-save-schedule-modal').onclick = async () => {
     const cleanLinks = schLinkRows.map((r) => ({ url: String(r.url || '').trim(), workflowKey: r.workflowKey || null })).filter((r) => r.url);
@@ -1648,6 +1683,9 @@
         workflowPresetId: $('sch-preset').value || 'ADS_WALA',
         customJs: $('sch-custom-js').value,
         deviceMix: $('sch-device-mix').value,
+        manualPresetId: $('sch-manual-preset').value || '',
+        manualWidth: Number($('sch-manual-width').value || 412),
+        manualHeight: Number($('sch-manual-height').value || 892),
         tabCount: Number($('sch-tabs').value || 3),
         autoMode: $('sch-auto-mode').checked,
         tabMin: Number($('sch-tab-min').value || 2),
@@ -1732,19 +1770,32 @@
     const res = await api.tabAction({ sessionId: activeSessionId, tabId: activeTabId, action, payload });
     if (action === 'inspect' && res && res.diag) {
       const d = res.diag;
-      const items = [
-        ['Exit IP', `${d.exitIp || '-'} (${d.country || '-'})`],
-        ['Device Preset', d.deviceName || '-'],
-        ['Timezone', d.timezone || '-'],
-        ['navigator.webdriver', String(d.webdriver)],
-        ['Platform / Screen', `${d.platform || '-'} · ${d.screen || '-'}`],
-        ['CPU / Memory', `${d.hardwareConcurrency || '-'} cores · ${d.deviceMemory || '-'} GB`],
-        ['Languages', Array.isArray(d.languages) ? d.languages.join(', ') : String(d.languages || '-')],
-        ['User-Agent', d.userAgent || '-'],
-      ];
-      $('env-check-grid').innerHTML = items.map(([k, v]) => `
-        <div class="env-cell"><strong style="color:var(--primary);">${escapeHtml(k)}</strong><div>${escapeHtml(v)}</div></div>
-      `).join('');
+      const vBadge = $('env-check-verdict');
+      if (vBadge) {
+        const v = res.verdict || 'PARTIAL';
+        vBadge.textContent = v === 'ALL_PASS' ? '10/10 PASS' : (v === 'LEAK_FOUND' ? 'LEAK FOUND' : 'PARTIAL (DIRECT)');
+        vBadge.className = `badge ${v === 'ALL_PASS' ? 'green' : (v === 'LEAK_FOUND' ? 'red' : 'amber')}`;
+      }
+      if (Array.isArray(res.scorecard) && res.scorecard.length) {
+        $('env-check-grid').innerHTML = res.scorecard.map((c) => {
+          const cls = c.status === 'PASS' ? 'green' : (c.status === 'FAIL' ? 'red' : 'amber');
+          return `<div class="env-cell"><div class="card-head-row"><strong style="color:var(--primary);">${escapeHtml(c.title)}</strong><span class="badge ${cls}">${escapeHtml(c.status)}</span></div><div class="muted">${escapeHtml(c.detail)}</div></div>`;
+        }).join('') + `<div class="env-cell" style="grid-column:1 / -1;"><strong style="color:var(--primary);">User-Agent</strong><div class="muted">${escapeHtml(d.userAgent || '-')}</div></div>`;
+      } else {
+        const items = [
+          ['Exit IP', `${d.exitIp || '-'} (${d.country || '-'})`],
+          ['Device Preset', d.deviceName || '-'],
+          ['Timezone', d.timezone || '-'],
+          ['navigator.webdriver', String(d.webdriver)],
+          ['Platform / Screen', `${d.platform || '-'} · ${d.screen || '-'}`],
+          ['CPU / Memory', `${d.hardwareConcurrency || '-'} cores · ${d.deviceMemory || '-'} GB`],
+          ['Languages', Array.isArray(d.languages) ? d.languages.join(', ') : String(d.languages || '-')],
+          ['User-Agent', d.userAgent || '-'],
+        ];
+        $('env-check-grid').innerHTML = items.map(([k, v]) => `
+          <div class="env-cell"><strong style="color:var(--primary);">${escapeHtml(k)}</strong><div>${escapeHtml(v)}</div></div>
+        `).join('');
+      }
       openModal('modal-env-check');
     } else if (res && !res.ok && res.error) {
       showToast(res.error);

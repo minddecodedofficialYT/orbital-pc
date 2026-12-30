@@ -233,8 +233,16 @@
                   <option value="MOBILE">Mobile Android Only</option>
                   <option value="DESKTOP">Desktop (Windows + macOS)</option>
                   <option value="TABLET">Tablet Android</option>
+                  <option value="MANUAL">Manual Lock (Fixed Preset + Custom px)</option>
                 </select>
               </label>
+              <div id="auto-manual-device-wrap" class="form-row hidden small-mt">
+                <label style="grid-column:span 2;">Locked Device Preset
+                  <select id="auto-manual-preset"></select>
+                </label>
+                <label>Width (px) <input id="auto-manual-width" type="number" min="320" max="2560" value="412" /></label>
+                <label>Height (px) <input id="auto-manual-height" type="number" min="400" max="1600" value="892" /></label>
+              </div>
             </div>
 
             <div id="auto-mode-details" class="hidden small-mt">
@@ -363,6 +371,7 @@
           <div class="section-tabs" id="proxy-section-tabs"></div>
           <div id="free-subtabs" class="subtabs hidden">
             <button class="subtab-btn active" data-free-filter="ACTIVE">Active</button>
+            <button class="subtab-btn" data-free-filter="SLOW">Slow (&gt;3.5s)</button>
             <button class="subtab-btn" data-free-filter="INACTIVE">Inactive</button>
             <button class="subtab-btn" data-free-filter="BLACKLISTED">Blacklisted</button>
           </div>
@@ -663,8 +672,14 @@
               <option value="MOBILE">Mobile Android Only</option>
               <option value="DESKTOP">Desktop (Windows + macOS)</option>
               <option value="TABLET">Tablet Android</option>
+              <option value="MANUAL">Manual Lock (Fixed Preset + Custom px)</option>
             </select>
           </label>
+          <div id="sch-manual-device-wrap" class="form-row hidden" style="grid-column:1 / -1;">
+            <label style="grid-column:span 2;">Locked Preset <select id="sch-manual-preset"></select></label>
+            <label>Width (px) <input id="sch-manual-width" type="number" min="320" max="2560" value="412" /></label>
+            <label>Height (px) <input id="sch-manual-height" type="number" min="400" max="1600" value="892" /></label>
+          </div>
           <div style="grid-column:1 / -1;">
             <div class="dotted-slider-header">
               <strong style="font-size:12px;color:var(--muted);">Parallel Tabs (1–20)</strong>
@@ -859,7 +874,7 @@
     <div class="modal-card wide">
       <div class="card-head-row">
         <h3 style="margin:0;">Tab Privacy &amp; Fingerprint Check</h3>
-        <span class="badge green">Isolated Profile</span>
+        <span id="env-check-verdict" class="badge green">Isolated Profile</span>
       </div>
       <div id="env-check-grid" class="env-grid"></div>
       <div class="row-gap small-mt">
