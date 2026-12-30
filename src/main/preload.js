@@ -33,6 +33,12 @@ contextBridge.exposeInMainWorld('orbitalApi', {
   updateSettings: (patch) => ipcRenderer.invoke('orbital:updateSettings', patch),
   updateOrganicConfig: (patch) => ipcRenderer.invoke('orbital:updateOrganicConfig', patch),
   clearCooldowns: () => ipcRenderer.invoke('orbital:clearCooldowns'),
+  getCrashLog: () => ipcRenderer.invoke('orbital:getCrashLog'),
+  clearCrashLog: () => ipcRenderer.invoke('orbital:clearCrashLog'),
+  getStorageSummary: () => ipcRenderer.invoke('orbital:getStorageSummary'),
+  clearStorageCategory: (category) => ipcRenderer.invoke('orbital:clearStorageCategory', category),
+  refreshAdminConfig: () => ipcRenderer.invoke('orbital:refreshAdminConfig'),
+  runAllTabsPrivacyCheck: () => ipcRenderer.invoke('orbital:runAllTabsPrivacyCheck'),
   installChromium: () => ipcRenderer.invoke('orbital:installChromium'),
   openExternal: (url) => ipcRenderer.invoke('orbital:openExternal', url),
   onStateUpdated: (cb) => {

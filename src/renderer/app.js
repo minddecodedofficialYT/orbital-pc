@@ -42,6 +42,8 @@
   let previewPollingTimer = null;
   let previewFetchBusy = false;
   let lastPreviewUrlSync = '';
+  let devFilterCategory = 'ALL';
+  let lastPrivacyResults = null;
 
   // Organic modal draft state
   let organicDraft = null;
@@ -75,11 +77,44 @@
       .replace(/"/g, '&quot;');
   }
 
+  function isNameHideOn() {
+    return !appData || !appData.state || !appData.state.settings || appData.state.settings.proxyNameHide !== false;
+  }
+
+  function formatProxySubtitle(p) {
+    if (!p) return '';
+    if (isNameHideOn()) {
+      return `${p.country || 'Proxy'} · Name-Hide ON (IP/provider hidden)`;
+    }
+    return `${p.protocol} · ${p.host}:${p.port}${p.country ? ` · ${p.country}` : ''}${p.lastExitIp ? ` · Exit ${p.lastExitIp}` : ''}`;
+  }
+
+  function formatTabProxyLabel(tabEntry) {
+    if (!tabEntry) return 'DIRECT';
+    return isNameHideOn() ? (tabEntry.proxySafeName || 'DIRECT - own IP') : (tabEntry.proxyLabel || 'DIRECT');
+  }
+
+  function getCommunityUrls() {
+    const cfg = (appData && appData.admin && appData.admin.config) || {};
+    return {
+      telegramUrl: cfg.telegramUrl || 'https://t.me/+d6onBj9_k7gyNTk9',
+      youtubeUrl: cfg.youtubeUrl || 'https://www.youtube.com/@BypassEarning',
+    };
+  }
+
+  function applyThemeFromSettings() {
+    const theme = (appData && appData.state && appData.state.settings && appData.state.settings.theme) || 'dark';
+    document.body.dataset.theme = theme === 'light' ? 'light' : 'dark';
+  }
+
   function switchTab(tabName) {
     activeNavTab = tabName;
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
-    if (tabName === 'reports') renderOrganicAnalytics();
+    if (tabName === 'reports') renderReportsAndSettings();
+    if (tabName === 'devices') renderDeviceIsolationScreen();
+    if (tabName === 'storage') refreshStorageManager();
+    if (tabName === 'diagnostics') renderPrivacyDiagnosticsScreen();
     if (tabName === 'sessions') {
       startLiveScreenLoop();
       requestLiveFrameNow();
@@ -725,9 +760,15 @@
     populateManualPresetSelect('auto-manual-preset', $('auto-manual-preset').value || '');
     $('auto-manual-device-wrap').classList.toggle('hidden', $('auto-device-mix').value !== 'MANUAL');
 
+    applyThemeFromSettings();
+    renderAdminAndWelcome();
+    if (activeNavTab === 'devices') renderDeviceIsolationScreen();
+    if (activeNavTab === 'diagnostics') renderPrivacyDiagnosticsScreen();
+
     const single = selectedSingleProxyId ? proxies.find((p) => p.id === selectedSingleProxyId) : null;
     if (single) {
-      $('single-proxy-banner').textContent = `Single Proxy Active: ${single.profileName} (${single.host}:${single.port}) — tap proxy again or Use Auto Pool to return`;
+      const singleLabel = isNameHideOn() ? `${single.profileName}${single.country ? ` (${single.country})` : ''}` : `${single.profileName} (${single.host}:${single.port})`;
+      $('single-proxy-banner').textContent = `Single Proxy Active: ${singleLabel} — tap proxy again or Use Auto Pool to return`;
       $('single-proxy-banner').classList.remove('hidden');
       $('btn-clear-single-proxy').classList.remove('hidden');
     } else {
@@ -741,6 +782,61 @@
     renderSessionsScreen();
     renderSchedulesScreen();
     renderReportsAndSettings();
+  }
+
+  function renderAdminAndWelcome() {
+    if (!appData) return;
+    const settings = appData.state.settings || {};
+    const admin = appData.admin || {};
+    const gate = admin.gate || { mode: 'ALLOW' };
+    const gateOverlay = $('admin-gate-overlay');
+    const welcomeOverlay = $('welcome-overlay');
+
+    if (gate.mode && gate.mode !== 'ALLOW') {
+      gateOverlay.classList.remove('hidden');
+      welcomeOverlay.classList.add('hidden');
+      $('admin-gate-kicker').textContent = gate.mode === 'FORCE_UPDATE' ? 'MANDATORY UPDATE REQUIRED' : (gate.mode === 'MAINTENANCE' ? 'REMOTE MAINTENANCE' : 'VERSION BLOCKED');
+      $('admin-gate-title').textContent = gate.title || 'Access Restricted';
+      $('admin-gate-message').textContent = gate.message || 'Please update or wait for maintenance to finish.';
+      const dlBtn = $('btn-admin-gate-download');
+      if (gate.downloadUrl) {
+        dlBtn.classList.remove('hidden');
+        dlBtn.onclick = () => api.openExternal(gate.downloadUrl);
+      } else {
+        dlBtn.classList.add('hidden');
+      }
+      $('btn-admin-gate-tg').onclick = () => api.openExternal(getCommunityUrls().telegramUrl);
+      return;
+    }
+
+    gateOverlay.classList.add('hidden');
+    if (!settings.hasCompletedWelcome) {
+      welcomeOverlay.classList.remove('hidden');
+    } else {
+      welcomeOverlay.classList.add('hidden');
+    }
+
+    const notif = admin.config && admin.config.notification;
+    if (notif && notif.enabled && notif.seenKey && notif.seenKey !== settings.seenAdminNotificationKey) {
+      $('admin-notif-title').textContent = notif.title || 'Announcement';
+      $('admin-notif-text').textContent = notif.text || '';
+      const openBtn = $('btn-admin-notif-open');
+      if (notif.url) {
+        openBtn.classList.remove('hidden');
+        openBtn.onclick = () => {
+          api.openExternal(notif.url);
+          api.updateSettings({ seenAdminNotificationKey: notif.seenKey });
+          closeModal('modal-admin-notif');
+        };
+      } else {
+        openBtn.classList.add('hidden');
+      }
+      $('btn-admin-notif-close').onclick = () => {
+        api.updateSettings({ seenAdminNotificationKey: notif.seenKey });
+        closeModal('modal-admin-notif');
+      };
+      openModal('modal-admin-notif');
+    }
   }
 
   function populateManualPresetSelect(selectId, selectedId = '') {
@@ -776,6 +872,10 @@
     $('my-subtabs').classList.toggle('hidden', activeProxySection !== 'MY_PROXY');
     $('free-subtabs').classList.toggle('hidden', activeProxySection !== 'FREE');
 
+    if ($('px-name-hide-toggle')) {
+      $('px-name-hide-toggle').checked = isNameHideOn();
+    }
+
     const filtered = getFilteredProxiesForView();
     const listEl = $('proxy-list-container');
     if (!filtered.length) {
@@ -794,7 +894,7 @@
         <div class="proxy-row ${isSel ? 'selected' : ''}" data-pid="${escapeHtml(p.id)}">
           <div>
             <strong>${escapeHtml(p.profileName)}</strong> ${isSel ? '<span class="badge">Selected</span>' : ''} ${slowBadge}
-            <div class="muted">${escapeHtml(p.protocol)} · ${escapeHtml(p.host)}:${p.port}${p.country ? ` · ${escapeHtml(p.country)}` : ''}${p.lastExitIp ? ` · Exit ${escapeHtml(p.lastExitIp)}` : ''}</div>
+            <div class="muted">${escapeHtml(formatProxySubtitle(p))}</div>
           </div>
           <div class="row-gap">
             <span class="badge ${badgeCls}">${escapeHtml(statusText)}</span>
@@ -959,7 +1059,7 @@
                 </div>
                 <span class="badge">${formatBytesShort(t.dataBytes)}</span>
               </div>
-              <div class="muted">${escapeHtml(t.viewportLabel || t.category)} · ${escapeHtml(t.proxyLabel || 'DIRECT')}</div>
+              <div class="muted">${escapeHtml(t.viewportLabel || t.category)} · ${escapeHtml(formatTabProxyLabel(t))}</div>
               <div class="muted">Device: ${escapeHtml(t.deviceName || 'Selecting preset...')}</div>
               <div class="muted">Exit IP: <strong>${escapeHtml(t.exitIp)}</strong> ${t.country ? `· ${escapeHtml(t.country)}` : ''}</div>
               <div class="muted">${escapeHtml(t.timezone || '-')} · ${escapeHtml(t.locale || '-')}</div>
@@ -1004,7 +1104,7 @@
       b.onclick = () => {
         const items = [
           ['Session Status', curSes.status],
-          ['Routing Summary', curTab ? curTab.proxyLabel : 'DIRECT'],
+          ['Routing Summary', curTab ? formatTabProxyLabel(curTab) : 'DIRECT'],
           ['Verified Exit IP', curTab ? `${curTab.exitIp} (${curTab.country || '-'})` : '-'],
           ['DNS & WebRTC Policy', 'disable_non_proxied_udp + AsyncDns OFF'],
           ['Timezone / Locale', curTab ? `${curTab.timezone} · ${curTab.locale}` : '-'],
@@ -1042,7 +1142,7 @@
       viewerCard.classList.remove('hidden');
       const tabIdx = Math.max(0, tabs.findIndex((x) => x.id === curTab.id)) + 1;
       $('live-viewer-title').textContent = `Tab ${tabIdx} · ${curTab.viewportLabel || curTab.category} · Identity: ${curTab.deviceName || 'Preparing'}`;
-      $('live-viewer-subtitle').textContent = `${curTab.proxyLabel || 'DIRECT'} · Exit IP: ${curTab.exitIp} (${curTab.country || '-'}) · ${curTab.timezone || '-'} · ${curTab.locale || '-'}`;
+      $('live-viewer-subtitle').textContent = `${formatTabProxyLabel(curTab)} · Exit IP: ${curTab.exitIp} (${curTab.country || '-'}) · ${curTab.timezone || '-'} · ${curTab.locale || '-'}`;
       $('live-step-banner').textContent = `▶ ${curTab.status}: ${curTab.stepLabel || 'Running'}`;
 
       document.querySelectorAll('.btn-vp-mode').forEach((btn) => {
@@ -1274,22 +1374,146 @@
 
   function renderReportsAndSettings() {
     const s = appData.state.settings || {};
+    const stats = s.stats || {};
+    const lastRunStr = stats.lastRunAtMs ? new Date(stats.lastRunAtMs).toLocaleString() : 'Never';
+    $('prof-version').textContent = `v${appData.version || '1.0.0'}`;
+    $('prof-sessions').textContent = String(stats.sessions || 0);
+    $('prof-tabs').textContent = String(stats.tabsOpened || 0);
+    $('prof-last-run').textContent = lastRunStr;
+    $('profile-summary-line').textContent = `Orbital PC v${appData.version || '1.0.0'} (Code ${appData.versionCode || 1}) · Last Run: ${lastRunStr}`;
+
+    $('set-theme').value = s.theme || 'dark';
     $('set-browser-pref').value = s.browserPreference || 'AUTO';
     $('set-max-concurrent').value = String(s.maxConcurrentLiveTabs || 6);
     $('set-ram-threshold').value = String(s.ramThresholdPct || 85);
+    $('set-proxy-name-hide').checked = s.proxyNameHide !== false;
+    $('set-start-windows').checked = Boolean(s.startWithWindows);
     $('cooldown-count').textContent = String(Object.keys(appData.state.usedIpCooldowns || {}).length);
 
     const reps = appData.state.runReports || [];
     $('reports-list').innerHTML = reps.length
       ? reps.slice(0, 60).map((r) => `
-        <div class="step-row">
-          <div><strong>${escapeHtml(r.sessionName)}</strong> · ${escapeHtml(r.modeOrPreset)} · ${escapeHtml(r.targetUrl)}</div>
-          <div class="muted">Tabs: ${r.tabsOpened} · Scrolls: ${r.scrolls} · Clicks: ${r.clicks} · ${r.durationSec}s · ${escapeHtml(r.stopReason)}</div>
+        <div class="step-row" style="flex-direction:column;align-items:stretch;">
+          <div class="card-head-row">
+            <strong>${escapeHtml(r.sessionName)} · ${escapeHtml(r.modeOrPreset)}</strong>
+            <span class="muted">${r.createdAtMs ? new Date(r.createdAtMs).toLocaleString() : '-'}</span>
+          </div>
+          <div class="muted">${escapeHtml(r.targetUrl)} · Tabs: ${r.tabsOpened} · Cycles: ${r.cycles || 1} · ${r.durationSec}s · ${escapeHtml(r.stopReason)}</div>
         </div>
       `).join('')
       : 'No completed runs recorded yet.';
 
     renderOrganicAnalytics();
+  }
+
+  function renderPrivacyDiagnosticsScreen() {
+    const el = $('privacy-diag-container');
+    if (!el || !appData) return;
+    const liveSessions = ((appData.runtime && appData.runtime.sessions) || []).filter((s) => s.status === 'RUNNING');
+    const liveTabs = [];
+    for (const s of liveSessions) {
+      for (const t of (s.tabs || [])) {
+        if (!String(t.status).includes('Wiped') && !String(t.status).includes('Closed')) {
+          liveTabs.push({ ses: s, tab: t });
+        }
+      }
+    }
+    if (!liveTabs.length) {
+      el.innerHTML = `
+        <div class="env-cell">
+          <div class="card-head-row"><strong>Live Exit IP / WebRTC / Timezone / Leak Checks</strong><span class="badge amber">PENDING</span></div>
+          <div class="muted small-mt">No active tab is currently running. Launch a session tab and click "Run Live Tab Checks" to inspect real live metrics (no fake PASS).</div>
+        </div>
+      `;
+      return;
+    }
+
+    el.innerHTML = liveTabs.map(({ ses, tab }) => {
+      const inspected = Array.isArray(lastPrivacyResults) ? lastPrivacyResults.find((x) => x.tabId === tab.id) : null;
+      const checksHtml = inspected && Array.isArray(inspected.scorecard)
+        ? `<div class="env-grid small-mt">${inspected.scorecard.map((c) => {
+            const cls = c.status === 'PASS' ? 'green' : (c.status === 'FAIL' ? 'red' : 'amber');
+            return `<div class="env-cell"><div class="card-head-row"><strong>${escapeHtml(c.title)}</strong><span class="badge ${cls}">${escapeHtml(c.status)}</span></div><div class="muted">${escapeHtml(c.detail)}</div></div>`;
+          }).join('')}</div>`
+        : `<div class="env-grid small-mt">
+            <div class="env-cell"><div class="card-head-row"><strong>Exit IP</strong><span class="badge ${tab.exitIp && !tab.exitIp.includes('Verify') ? 'green' : 'amber'}">${tab.exitIp && !tab.exitIp.includes('Verify') ? escapeHtml(tab.exitIp) : 'PENDING'}</span></div><div class="muted">${escapeHtml(tab.country || '-')} · ${escapeHtml(formatTabProxyLabel(tab))}</div></div>
+            <div class="env-cell"><div class="card-head-row"><strong>Timezone / Locale</strong><span class="badge ${tab.timezone ? 'green' : 'amber'}">${tab.timezone ? 'SET' : 'PENDING'}</span></div><div class="muted">${escapeHtml(tab.timezone || '-')} · ${escapeHtml(tab.locale || '-')}</div></div>
+            <div class="env-cell"><div class="card-head-row"><strong>Live Leak Audit</strong><span class="badge amber">PENDING</span></div><div class="muted">Click "Run Live Tab Checks" above to probe WebRTC/DNS/Navigator/Battery.</div></div>
+          </div>`;
+      return `
+        <div class="card" style="margin-bottom:0;">
+          <div class="card-head-row">
+            <strong>${escapeHtml(ses.name)} · ${escapeHtml(tab.title)}</strong>
+            <span class="badge">${escapeHtml(tab.status)}</span>
+          </div>
+          ${checksHtml}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderDeviceIsolationScreen() {
+    if (!appData) return;
+    const presets = appData.devicePresets || [];
+    const liveWrap = $('dev-live-assignments');
+    const liveSessions = ((appData.runtime && appData.runtime.sessions) || []).filter((s) => s.status === 'RUNNING');
+    const activeRows = [];
+    for (const s of liveSessions) {
+      for (const t of (s.tabs || [])) {
+        if (!String(t.status).includes('Wiped') && !String(t.status).includes('Closed')) {
+          activeRows.push(`<div class="step-row"><span><strong>${escapeHtml(s.name)} · ${escapeHtml(t.title)}</strong></span><span>${escapeHtml(t.deviceName || 'Selecting...')} (${escapeHtml(t.viewportLabel || t.category)})</span></div>`);
+        }
+      }
+    }
+    liveWrap.innerHTML = activeRows.length ? activeRows.join('') : 'No running tabs right now.';
+
+    const filtered = devFilterCategory === 'ALL'
+      ? presets
+      : presets.filter((p) => p.category === devFilterCategory);
+    $('dev-presets-count').textContent = String(filtered.length);
+    $('dev-presets-grid').innerHTML = filtered.map((p) => `
+      <div class="tab-mini-card">
+        <div class="card-head-row">
+          <strong>${escapeHtml(p.name)}</strong>
+          <span class="badge">${escapeHtml(p.category)}</span>
+        </div>
+        <div class="muted">${p.width}×${p.height} · DPR ${p.dpr || 2} · ${escapeHtml(p.platform || '')}</div>
+        <div class="muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.webglRenderer || '')}</div>
+      </div>
+    `).join('');
+  }
+
+  async function refreshStorageManager() {
+    const listEl = $('storage-categories-list');
+    if (!listEl) return;
+    const sum = await api.getStorageSummary();
+    const cats = [
+      { key: 'settings', label: 'Settings & Organic Config', desc: `${sum.settings.bytes} bytes` },
+      { key: 'proxies', label: 'Proxies & 24h Cooldowns', desc: `${sum.proxies.count} profile(s) · ${sum.proxies.bytes} bytes` },
+      { key: 'schedules', label: 'Saved Schedules', desc: `${sum.schedules.count} schedule(s) · ${sum.schedules.bytes} bytes` },
+      { key: 'sessions', label: 'Live / Recent Sessions', desc: `${sum.sessions.count} session(s) · ${sum.sessions.bytes} bytes` },
+      { key: 'reports', label: 'Run Reports & Organic Logs', desc: `${sum.reports.count} entry(s) · ${sum.reports.bytes} bytes` },
+    ];
+    listEl.innerHTML = cats.map((c) => `
+      <div class="step-row">
+        <div>
+          <strong>${escapeHtml(c.label)}</strong>
+          <div class="muted">${escapeHtml(c.desc)}</div>
+        </div>
+        <button class="btn-danger sm btn-clear-cat" data-cat="${escapeHtml(c.key)}" data-lbl="${escapeHtml(c.label)}">Clear</button>
+      </div>
+    `).join('');
+
+    listEl.querySelectorAll('.btn-clear-cat').forEach((btn) => {
+      btn.onclick = async () => {
+        const cat = btn.dataset.cat;
+        const lbl = btn.dataset.lbl;
+        if (!window.confirm(`Clear ONLY "${lbl}"? Other stored categories (like proxies/schedules) will stay untouched.`)) return;
+        await api.clearStorageCategory(cat);
+        showToast(`Cleared ${lbl}`);
+        refreshStorageManager();
+      };
+    });
   }
 
   function renderStepsModal() {
@@ -1341,8 +1565,59 @@
   $('btn-cta-launch').onclick = () => switchTab('automation');
   $('btn-home-new-schedule').onclick = () => openScheduleEditor(null, null);
 
-  $('btn-join-telegram').onclick = () => api.openExternal('https://t.me/+d6onBj9_k7gyNTk9');
+  $('btn-join-telegram').onclick = () => api.openExternal(getCommunityUrls().telegramUrl);
+  $('btn-join-youtube').onclick = () => api.openExternal(getCommunityUrls().youtubeUrl);
   $('btn-join-whatsapp').onclick = () => showToast('WhatsApp Community coming soon!');
+
+  $('btn-welcome-continue').onclick = async () => {
+    await api.updateSettings({ hasCompletedWelcome: true });
+    $('welcome-overlay').classList.add('hidden');
+  };
+  $('btn-admin-gate-retry').onclick = async () => {
+    await api.refreshAdminConfig();
+    const full = await api.getAll();
+    appData = full;
+    renderAll();
+    showToast('Checked remote panel status');
+  };
+  $('btn-vpn-try-connect').onclick = () => showToast('VPN Engine is PENDING — fail-closed to protect your IP.');
+  $('btn-vpn-use-proxy').onclick = () => switchTab('proxies');
+  $('btn-refresh-storage').onclick = () => refreshStorageManager();
+  $('btn-run-all-diagnostics').onclick = async () => {
+    showToast('Inspecting live running tabs...');
+    lastPrivacyResults = await api.runAllTabsPrivacyCheck();
+    renderPrivacyDiagnosticsScreen();
+    showToast(lastPrivacyResults.length ? `Audited ${lastPrivacyResults.length} active tab(s)` : 'No active tabs running (PENDING)');
+  };
+  document.querySelectorAll('.btn-dev-filter').forEach((btn) => {
+    btn.onclick = () => {
+      devFilterCategory = btn.dataset.devcat;
+      document.querySelectorAll('.btn-dev-filter').forEach((b) => b.classList.toggle('active', b === btn));
+      renderDeviceIsolationScreen();
+    };
+  });
+  $('btn-check-admin-now').onclick = async () => {
+    const res = await api.refreshAdminConfig();
+    const full = await api.getAll();
+    appData = full;
+    renderAll();
+    showToast(res.lastError ? `Panel check fail-open: ${res.lastError}` : 'Panel status synced');
+  };
+  $('btn-view-crash-log').onclick = async () => {
+    const res = await api.getCrashLog();
+    $('crash-log-content').textContent = (res && res.text) ? res.text : 'No crash errors recorded yet.';
+    if (res && res.filePath) $('crash-log-path').textContent = res.filePath;
+    openModal('modal-crash-log');
+  };
+  $('btn-clear-crash-log').onclick = async () => {
+    await api.clearCrashLog();
+    $('crash-log-content').textContent = 'Crash log cleared.';
+    showToast('Crash log cleared');
+  };
+  $('px-name-hide-toggle').onchange = async () => {
+    await api.updateSettings({ proxyNameHide: $('px-name-hide-toggle').checked });
+    showToast($('px-name-hide-toggle').checked ? 'Proxy Name-Hide enabled' : 'Proxy host/IP visible');
+  };
 
   // Multi-links + Bulk Links
   $('btn-auto-add-link').onclick = () => {
@@ -1521,16 +1796,15 @@
     b.onclick = () => {
       routingMode = b.dataset.routing;
       document.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('active', x === b));
-      $('routing-pool-controls').classList.toggle('hidden', routingMode === 'DIRECT');
-      renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, routingMode !== 'DIRECT' && $('pool-free').checked);
-    populateManualPresetSelect('auto-manual-preset', $('auto-manual-preset').value || '');
-    $('auto-manual-device-wrap').classList.toggle('hidden', $('auto-device-mix').value !== 'MANUAL');
+      $('routing-pool-controls').classList.toggle('hidden', routingMode !== 'AUTO');
+      $('routing-vpn-pending-banner').classList.toggle('hidden', routingMode !== 'VPN');
+      if (routingMode === 'AUTO') {
+        renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, $('pool-free').checked);
+      }
     };
   });
   $('pool-free').onchange = () => {
-    renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, routingMode !== 'DIRECT' && $('pool-free').checked);
-    populateManualPresetSelect('auto-manual-preset', $('auto-manual-preset').value || '');
-    $('auto-manual-device-wrap').classList.toggle('hidden', $('auto-device-mix').value !== 'MANUAL');
+    renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, routingMode === 'AUTO' && $('pool-free').checked);
   };
   $('sch-pool-free').onchange = () => {
     renderFreeCountryChips('sch-free-countries-wrap', schSelectedFreeCountries, $('sch-routing-mode').value !== 'DIRECT' && $('sch-pool-free').checked);
@@ -1753,11 +2027,17 @@
 
   $('btn-save-settings').onclick = async () => {
     await api.updateSettings({
+      theme: $('set-theme').value,
       browserPreference: $('set-browser-pref').value,
       maxConcurrentLiveTabs: Math.max(1, Math.min(12, Number($('set-max-concurrent').value || 6))),
       ramThresholdPct: Math.max(55, Math.min(95, Number($('set-ram-threshold').value || 85))),
+      proxyNameHide: $('set-proxy-name-hide').checked,
+      startWithWindows: $('set-start-windows').checked,
     });
     showToast('Settings saved');
+  };
+  $('set-theme').onchange = async () => {
+    await api.updateSettings({ theme: $('set-theme').value });
   };
   $('btn-clear-cooldowns').onclick = async () => {
     await api.clearCooldowns();

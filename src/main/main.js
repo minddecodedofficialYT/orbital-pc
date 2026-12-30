@@ -3,17 +3,26 @@
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, Notification } = require('electron');
 const { OrbitalStore } = require('./storage');
 const { WORKFLOW_PRESETS, DEVICE_PRESETS } = require('../shared/presets');
 const { detectAvailableBrowser, installPlaywrightChromium } = require('./browserFinder');
 const { testProxyProfile, fetchServerFreeProxies } = require('./proxyEngine');
 const { DAY_NIGHT_HOURLY_WEIGHTS } = require('./organicEngine');
 const { AutomationRunner } = require('./automationRunner');
+const { fetchPcAdminConfig, evaluateAdminGate, CURRENT_PC_VERSION_CODE } = require('./adminPanel');
+const { CrashLogger } = require('./crashLogger');
 
 let mainWindow = null;
 let store = null;
 let runner = null;
+let tray = null;
+let crashLogger = null;
+let adminPollTimer = null;
+let adminConfig = null;
+let adminGate = { mode: 'ALLOW', shouldStopBackground: false, title: '', message: '', downloadUrl: '' };
+let adminLastError = '';
+let isQuitting = false;
 
 function broadcastState() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -30,9 +39,15 @@ function getFullPayload() {
   const ramUsedPct = totalMemMb ? Math.round(((totalMemMb - freeMemMb) / totalMemMb) * 100) : 0;
   return {
     version: app.getVersion(),
+    versionCode: CURRENT_PC_VERSION_CODE,
     state: store.state,
     runtime: runner.getPublicSnapshot(),
     browser,
+    admin: {
+      config: adminConfig,
+      gate: adminGate,
+      lastError: adminLastError,
+    },
     workflowPresets: WORKFLOW_PRESETS,
     devicePresetsCount: DEVICE_PRESETS.length,
     devicePresets: DEVICE_PRESETS.map((p) => ({
@@ -41,10 +56,87 @@ function getFullPayload() {
       category: p.category,
       width: p.screenWidth,
       height: p.screenHeight,
+      platform: p.platform,
+      webglRenderer: p.webglRenderer,
+      dpr: p.dpr,
     })),
     organicCurveWeights: DAY_NIGHT_HOURLY_WEIGHTS,
     systemInfo: { totalMemMb, freeMemMb, ramUsedPct, cpus: os.cpus().length },
   };
+}
+
+async function pollAdminControlOnce() {
+  try {
+    const res = await fetchPcAdminConfig();
+    if (res.ok && res.config) {
+      adminConfig = res.config;
+      adminLastError = '';
+      adminGate = evaluateAdminGate(adminConfig, CURRENT_PC_VERSION_CODE);
+      if (adminGate.shouldStopBackground || adminGate.mode === 'FORCE_UPDATE') {
+        runner?.setRemotePaused(true);
+        if (adminGate.shouldStopBackground) {
+          await runner?.stopAllSessions(`Remote control: ${adminGate.title || adminGate.mode}`);
+        }
+      } else {
+        runner?.setRemotePaused(false);
+      }
+      broadcastState();
+    } else if (res.error) {
+      adminLastError = res.error;
+    }
+  } catch (err) {
+    adminLastError = err.message || 'Admin poll error';
+  }
+}
+
+function showDesktopNotification(title, body) {
+  try {
+    if (Notification && Notification.isSupported()) {
+      new Notification({
+        title: String(title || 'Orbital PC Studio'),
+        body: String(body || ''),
+      }).show();
+    }
+  } catch {}
+}
+
+function createSystemTray() {
+  if (tray) return;
+  try {
+    const iconPath = path.join(__dirname, '../../build/icon.png');
+    const img = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
+    tray = new Tray(img);
+    tray.setToolTip('Orbital PC Studio');
+    const menu = Menu.buildFromTemplate([
+      {
+        label: 'Open Orbital PC Studio',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.show();
+            mainWindow.focus();
+          } else {
+            createWindow();
+          }
+        },
+      },
+      { label: 'Background Scheduler Active', enabled: false },
+      { type: 'separator' },
+      {
+        label: 'Quit Orbital PC',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    tray.setContextMenu(menu);
+    tray.on('double-click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+  } catch {}
 }
 
 function createWindow() {
@@ -64,15 +156,48 @@ function createWindow() {
     },
   });
 
+  mainWindow.on('close', (e) => {
+    if (!isQuitting && tray) {
+      e.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
   mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
   mainWindow.setMenuBarVisibility(false);
 }
 
+app.on('before-quit', () => {
+  isQuitting = true;
+  if (adminPollTimer) clearInterval(adminPollTimer);
+  runner?.stopSchedulerLoop();
+});
+
 app.whenReady().then(() => {
   const dataDir = path.join(app.getPath('userData'), 'orbital-data');
+  crashLogger = new CrashLogger(dataDir);
+  crashLogger.installProcessHandlers();
   store = new OrbitalStore(dataDir);
-  runner = new AutomationRunner(store, () => broadcastState());
+  runner = new AutomationRunner(store, () => broadcastState(), {
+    onError: (src, err) => crashLogger?.recordError('RUNTIME ERROR', src, err),
+    onScheduledRunFinished: ({ sessionName, status, statusMessage }) => {
+      const ok = status === 'COMPLETED';
+      showDesktopNotification(
+        ok ? `Scheduled Run Finished: ${sessionName}` : `Scheduled Run Failed: ${sessionName}`,
+        statusMessage || status,
+      );
+    },
+  });
   runner.startSchedulerLoop();
+  createSystemTray();
+  pollAdminControlOnce();
+  adminPollTimer = setInterval(pollAdminControlOnce, 10 * 60 * 1000);
+
+  try {
+    if (process.platform === 'win32' && store.state.settings.startWithWindows !== undefined) {
+      app.setLoginItemSettings({ openAtLogin: Boolean(store.state.settings.startWithWindows) });
+    }
+  } catch {}
 
   ipcMain.handle('orbital:getAll', () => getFullPayload());
 
@@ -248,6 +373,9 @@ app.whenReady().then(() => {
   ipcMain.handle('orbital:updateSettings', (_, patch) => {
     store.state.settings = { ...store.state.settings, ...patch };
     store.save();
+    if (patch && patch.startWithWindows !== undefined) {
+      try { app.setLoginItemSettings({ openAtLogin: Boolean(patch.startWithWindows) }); } catch {}
+    }
     broadcastState();
     return store.state.settings;
   });
@@ -265,6 +393,63 @@ app.whenReady().then(() => {
     store.save();
     broadcastState();
     return { ok: true };
+  });
+
+  ipcMain.handle('orbital:getCrashLog', () => ({
+    text: crashLogger ? crashLogger.readCrashLog() : '',
+    filePath: crashLogger ? crashLogger.filePath : '',
+  }));
+
+  ipcMain.handle('orbital:clearCrashLog', () => {
+    const ok = crashLogger ? crashLogger.clearCrashLog() : false;
+    return { ok };
+  });
+
+  ipcMain.handle('orbital:getStorageSummary', () => {
+    return store.getStorageSizesSummary(runner.getPublicSnapshot());
+  });
+
+  ipcMain.handle('orbital:clearStorageCategory', async (_, category) => {
+    if (category === 'sessions') {
+      await runner.stopAllSessions('Cleared via Storage Manager');
+      runner.clearAllSessions();
+      broadcastState();
+      return { ok: true, category };
+    }
+    const res = store.clearDataCategory(category);
+    broadcastState();
+    return res;
+  });
+
+  ipcMain.handle('orbital:refreshAdminConfig', async () => {
+    await pollAdminControlOnce();
+    return { config: adminConfig, gate: adminGate, lastError: adminLastError };
+  });
+
+  ipcMain.handle('orbital:runAllTabsPrivacyCheck', async () => {
+    const snap = runner.getPublicSnapshot();
+    const results = [];
+    for (const ses of (snap.sessions || [])) {
+      if (ses.status !== 'RUNNING') continue;
+      for (const tab of (ses.tabs || [])) {
+        if (String(tab.status).includes('Wiped') || String(tab.status).includes('Closed')) continue;
+        try {
+          const r = await runner.tabAction(ses.id, tab.id, 'inspect');
+          if (r && r.ok) {
+            results.push({
+              sessionId: ses.id,
+              sessionName: ses.name,
+              tabId: tab.id,
+              tabTitle: tab.title,
+              verdict: r.verdict,
+              scorecard: r.scorecard,
+              diag: r.diag,
+            });
+          }
+        } catch {}
+      }
+    }
+    return results;
   });
 
   ipcMain.handle('orbital:installChromium', async () => {
@@ -287,10 +472,15 @@ app.whenReady().then(() => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    else if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
 });
 
-app.on('window-all-closed', () => {
+app.on('window-all-closed', (e) => {
+  if (!isQuitting && tray) {
+    e?.preventDefault?.();
+    return;
+  }
   runner?.stopSchedulerLoop();
   if (process.platform !== 'darwin') app.quit();
 });

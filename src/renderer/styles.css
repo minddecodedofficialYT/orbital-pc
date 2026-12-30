@@ -286,3 +286,33 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); backgr
 .slider-row { display: flex; flex-direction: column; gap: 3px; background: var(--card-inner); padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); }
 .slider-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; }
 .hidden { display: none !important; }
+
+/* Optional Light Theme Variant (while default/dark preserves exact current :root palette unchanged) */
+body[data-theme="light"] {
+  --bg: linear-gradient(155deg, #f1f5f9 0%, #ffffff 55%, #e2e8f0 100%);
+  --card: #ffffff;
+  --card-inner: #f8fafc;
+  --border: #cbd5e1;
+  --text: #0f172a;
+  --muted: #475569;
+  --primary: #be185d;
+  --grad: linear-gradient(135deg, #db2777 0%, #9333ea 100%);
+}
+body[data-theme="light"] .sidebar { background: rgba(255, 255, 255, 0.96); }
+body[data-theme="light"] .nav-item:hover { background: #f1f5f9; }
+body[data-theme="light"] .mode-card.active,
+body[data-theme="light"] .preset-card.active,
+body[data-theme="light"] .proxy-row.selected { background: #fdf2f8; }
+
+/* Full-screen Blocking Admin Gate & First-Launch Welcome Overlays */
+.gate-overlay {
+  position: fixed; inset: 0; z-index: 200;
+  background: rgba(15, 11, 26, 0.88); backdrop-filter: blur(10px);
+  display: grid; place-items: center; padding: 20px;
+}
+.gate-card {
+  width: 520px; max-width: 96vw; background: var(--card); border: 2px solid var(--border);
+  border-radius: 24px; padding: 26px 28px; display: flex; flex-direction: column; gap: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+.nav-item { padding: 9px 12px; font-size: 13px; }

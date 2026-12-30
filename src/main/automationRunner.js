@@ -370,12 +370,42 @@ async function pickAndClickSameDomainLink(page, seed = 1, geom = { viewportWidth
 }
 
 class AutomationRunner {
-  constructor(store, emitUpdate) {
+  constructor(store, emitUpdate, hooks = {}) {
     this.store = store;
     this.emitUpdate = emitUpdate;
+    this.hooks = hooks || {};
     this.sessions = new Map(); // sessionId -> session state
     this.abortControllers = new Map();
     this.scheduleTimer = null;
+    this.remotePaused = false;
+  }
+
+  setRemotePaused(paused) {
+    this.remotePaused = Boolean(paused);
+  }
+
+  async stopAllSessions(reason = 'Stopped by remote control') {
+    const ids = Array.from(this.sessions.keys());
+    for (const sid of ids) {
+      const s = this.sessions.get(sid);
+      if (s && s.status === 'RUNNING') {
+        s.stopped = true;
+        s.status = 'STOPPED';
+        s.statusMessage = reason;
+        this.pushSessionLog(s, reason);
+        await this.stopSession(sid).catch(() => {});
+      }
+    }
+    this.emitUpdate(this.getPublicSnapshot());
+  }
+
+  clearAllSessions() {
+    for (const [sid, s] of Array.from(this.sessions.entries())) {
+      if (s.status !== 'RUNNING') {
+        this.sessions.delete(sid);
+      }
+    }
+    this.emitUpdate(this.getPublicSnapshot());
   }
 
   startSchedulerLoop() {
@@ -389,6 +419,7 @@ class AutomationRunner {
   }
 
   checkDueSchedules() {
+    if (this.remotePaused) return;
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
@@ -428,8 +459,18 @@ class AutomationRunner {
         this.store.save();
         this.startSession({
           ...(sch.spec || {}),
+          isScheduled: true,
           sessionName: `${sch.name} (Scheduled)`,
-        }).catch(() => {});
+        }).catch((err) => {
+          if (typeof this.hooks.onError === 'function') this.hooks.onError('ScheduleStart', err);
+          if (typeof this.hooks.onScheduledRunFinished === 'function') {
+            this.hooks.onScheduledRunFinished({
+              sessionName: sch.name,
+              status: 'ERROR',
+              statusMessage: err.message || 'Scheduled start failed',
+            });
+          }
+        });
       }
     }
   }
@@ -467,6 +508,12 @@ class AutomationRunner {
   }
 
   async startSession(rawSpec) {
+    if (this.remotePaused) {
+      throw new Error('Orbital PC is currently paused by the Admin Panel (Maintenance / Version Block).');
+    }
+    if (rawSpec && rawSpec.routing && rawSpec.routing.mode === 'VPN') {
+      throw new Error('VPN Engine is PENDING — pages are blocked in VPN mode to prevent leaks.');
+    }
     const { chromium } = require('playwright-core');
     const settings = this.store.state.settings;
     const browserInfo = detectAvailableBrowser(settings.browserPreference, settings.customBrowserPath);
@@ -730,6 +777,7 @@ class AutomationRunner {
         session.status = 'ERROR';
         session.statusMessage = err.message || String(err);
         this.pushSessionLog(session, `Fatal session error: ${session.statusMessage}`);
+        if (typeof this.hooks.onError === 'function') this.hooks.onError('AutomationRunner', err);
       } finally {
         for (const ctx of Array.from(session.contexts)) {
           await ctx.close().catch(() => {});
@@ -751,6 +799,13 @@ class AutomationRunner {
           stopReason: session.statusMessage,
           durationSec: Math.round((Date.now() - session.startedAtMs) / 1000),
         });
+        if (rawSpec.isScheduled && typeof this.hooks.onScheduledRunFinished === 'function') {
+          this.hooks.onScheduledRunFinished({
+            sessionName: session.name,
+            status: session.status,
+            statusMessage: session.statusMessage,
+          });
+        }
         this.emitUpdate(this.getPublicSnapshot());
       }
     })();
@@ -784,6 +839,7 @@ class AutomationRunner {
       timezone: '',
       locale: '',
       proxyLabel: proxyCandidate ? `${proxyCandidate.protocol} · ${proxyCandidate.host}:${proxyCandidate.port}` : 'DIRECT - own IP',
+      proxySafeName: proxyCandidate ? `${proxyCandidate.profileName}${proxyCandidate.country ? ` (${proxyCandidate.country})` : ''}` : 'DIRECT - own IP',
       deviceName: '',
       viewportLabel: category === 'DESKTOP' ? 'Desktop 1280px' : (category === 'TABLET' ? 'Tablet 800px' : 'Mobile 410px'),
       dataBytes: 0,

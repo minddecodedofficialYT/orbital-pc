@@ -147,7 +147,12 @@ function defaultState() {
       humanTiming: true,
       smartAutoClick: true,
       randomizedWaits: true,
-      stats: { sessions: 0, tabsOpened: 0, scrolls: 0, clicks: 0, refreshes: 0 },
+      hasCompletedWelcome: false,
+      proxyNameHide: true,
+      theme: 'dark', // dark (default current Orbital palette) | light
+      startWithWindows: false,
+      seenAdminNotificationKey: '',
+      stats: { sessions: 0, tabsOpened: 0, scrolls: 0, clicks: 0, refreshes: 0, lastRunAtMs: 0 },
     },
     organicConfig: defaultOrganicConfig(),
   };
@@ -443,10 +448,14 @@ class OrbitalStore {
   addRunReport(report) {
     this.state.runReports.unshift({
       id: `rep_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+      createdAtMs: Date.now(),
       ...report,
     });
     if (this.state.runReports.length > 200) {
       this.state.runReports.length = 200;
+    }
+    if (this.state.settings && this.state.settings.stats) {
+      this.state.settings.stats.lastRunAtMs = Date.now();
     }
     this.save();
   }
@@ -458,7 +467,46 @@ class OrbitalStore {
     s.scrolls += delta.scrolls || 0;
     s.clicks += delta.clicks || 0;
     s.refreshes += delta.refreshes || 0;
+    if (delta.sessions) s.lastRunAtMs = Date.now();
     this.save();
+  }
+
+  getStorageSizesSummary(runtimeSnapshot = { sessions: [] }) {
+    const byteLen = (val) => Buffer.byteLength(JSON.stringify(val || null), 'utf8');
+    const sessions = (runtimeSnapshot && Array.isArray(runtimeSnapshot.sessions)) ? runtimeSnapshot.sessions : [];
+    return {
+      settings: { bytes: byteLen({ settings: this.state.settings, organicConfig: this.state.organicConfig }), count: 1 },
+      proxies: { bytes: byteLen({ proxies: this.state.proxies, otherIpFolders: this.state.otherIpFolders, usedIpCooldowns: this.state.usedIpCooldowns, failedProxyRests: this.state.failedProxyRests }), count: (this.state.proxies || []).length },
+      schedules: { bytes: byteLen(this.state.schedules), count: (this.state.schedules || []).length },
+      sessions: { bytes: byteLen(sessions), count: sessions.length },
+      reports: { bytes: byteLen({ runReports: this.state.runReports, organicVisitLogs: this.state.organicVisitLogs }), count: (this.state.runReports || []).length + (this.state.organicVisitLogs || []).length },
+    };
+  }
+
+  clearDataCategory(category) {
+    const base = defaultState();
+    if (category === 'settings') {
+      const keepWelcome = Boolean(this.state.settings && this.state.settings.hasCompletedWelcome);
+      this.state.settings = { ...base.settings, hasCompletedWelcome: keepWelcome };
+      this.state.organicConfig = base.organicConfig;
+    } else if (category === 'proxies') {
+      this.state.proxies = [];
+      this.state.otherIpFolders = ['Other IP'];
+      this.state.usedIpCooldowns = {};
+      this.state.failedProxyRests = {};
+    } else if (category === 'schedules') {
+      this.state.schedules = [];
+    } else if (category === 'reports') {
+      this.state.runReports = [];
+      this.state.organicVisitLogs = [];
+      if (this.state.settings && this.state.settings.stats) {
+        this.state.settings.stats.lastRunAtMs = 0;
+      }
+    } else {
+      throw new Error(`Unknown storage category: ${category}`);
+    }
+    this.save();
+    return { ok: true, category };
   }
 }
 

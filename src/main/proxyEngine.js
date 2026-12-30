@@ -324,6 +324,14 @@ function buildMixedPoolCandidates(allProxies, routingConfig, targetSiteUrl, stor
     : null;
 
   if (mode === 'DIRECT') return { mode: 'DIRECT', ordered: [], allExhausted: false };
+  if (mode === 'VPN') {
+    return {
+      mode: 'PROXY',
+      ordered: [],
+      allExhausted: true,
+      reason: 'VPN Engine is PENDING — fail-closed to prevent own-IP leak.',
+    };
+  }
 
   if (singleProxyId) {
     const one = allProxies.find((p) => p.id === singleProxyId && p.enabled);

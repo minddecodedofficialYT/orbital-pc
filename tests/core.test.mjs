@@ -31,6 +31,8 @@ const { buildContextStealthScript } = require('../src/main/fingerprintEngine');
 const { findChromeExeRecursive, detectAvailableBrowser } = require('../src/main/browserFinder');
 const { chooseOrganicChannel, OrganicNoRepeatGuard, OrganicTimingEngine, OrganicBehaviourDepth, DAY_NIGHT_HOURLY_WEIGHTS } = require('../src/main/organicEngine');
 const { AutomationRunner, ConsecutiveFailureTracker, AUXILIARY_REFERENCE_URLS, computeHourlyPacingMultiplier, normalizeWorkflowStepWaits, classifyPostLength, rollSessionBudget, pickBackNavigationMode } = require('../src/main/automationRunner');
+const { PC_ADMIN_API_URL, parseAdminConfig, evaluateAdminGate } = require('../src/main/adminPanel');
+const { CrashLogger } = require('../src/main/crashLogger');
 
 test('presets count 35 across mobile, tablet, desktop and clampNavigatorDeviceMemoryGb never returns 6 or 16', () => {
   assert.equal(DEVICE_PRESETS.length, 35);
@@ -399,4 +401,73 @@ test('RunRandomizer wait normalization, 24h Day/Night pacing multiplier & auxili
   const map = normalizeWorkflowStepWaits(steps);
   assert.equal(map.size, 3);
   assert.ok(map.get(0) >= map.get(2) && map.get(0) >= map.get(3));
+});
+
+test('PC admin panel pc-api.php parser + remote OFF / version block / maintenance / force update gates', () => {
+  assert.equal(PC_ADMIN_API_URL, 'https://orbital.surajitunseen.in/pc-api.php');
+
+  const blockedCfg = parseAdminConfig(JSON.stringify({
+    versionBlock: { enabled: true, minVersionCode: 2, message: 'Upgrade required', downloadUrl: 'https://example.com/dl' },
+    maintenance: { enabled: false },
+    telegramUrl: 'https://t.me/test',
+    youtubeUrl: 'https://youtube.com/@test',
+    notification: { enabled: true, title: 'Hi', text: 'Body', url: 'https://example.com/n' },
+  }));
+  const gateBlocked = evaluateAdminGate(blockedCfg, 1);
+  assert.equal(gateBlocked.mode, 'BLOCKED');
+  assert.equal(gateBlocked.shouldStopBackground, true);
+  assert.equal(gateBlocked.downloadUrl, 'https://example.com/dl');
+
+  const maintCfg = parseAdminConfig(JSON.stringify({ maintenanceEnabled: true, maintenanceMessage: 'Down for maintenance' }));
+  const gateMaint = evaluateAdminGate(maintCfg, 1);
+  assert.equal(gateMaint.mode, 'MAINTENANCE');
+  assert.equal(gateMaint.shouldStopBackground, true);
+
+  const updCfg = parseAdminConfig(JSON.stringify({ update: { versionCode: 3, versionName: '3.0.0', url: 'https://example.com/v3.exe' } }));
+  const gateUpd = evaluateAdminGate(updCfg, 1);
+  assert.equal(gateUpd.mode, 'FORCE_UPDATE');
+  assert.equal(gateUpd.downloadUrl, 'https://example.com/v3.exe');
+
+  assert.equal(evaluateAdminGate(null, 1).mode, 'ALLOW');
+});
+
+test('VPN fail-closed, selective Data/Storage clear, settings defaults & CrashLogger persistence', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-pc-storage-'));
+  try {
+    const store = new OrbitalStore(tmpDir);
+    assert.equal(store.state.settings.proxyNameHide, true);
+    assert.equal(store.state.settings.hasCompletedWelcome, false);
+    assert.equal(store.state.settings.theme, 'dark');
+    assert.equal(store.state.settings.startWithWindows, false);
+
+    // VPN mode must fail-closed and never fall back to DIRECT
+    const vpnRes = buildMixedPoolCandidates(store.state.proxies, { mode: 'VPN' }, 'https://example.com', store);
+    assert.equal(vpnRes.allExhausted, true);
+    assert.ok(vpnRes.reason.toLowerCase().includes('vpn'));
+
+    store.addOrUpdateProxy({ host: '203.0.113.50', port: 8080 });
+    store.saveSchedule({ name: 'Test Sch', spec: {} });
+    store.addRunReport({ sessionName: 'S1', tabsOpened: 2 });
+
+    const sizes = store.getStorageSizesSummary({ sessions: [] });
+    assert.ok(sizes.proxies.bytes > 0);
+    assert.ok(sizes.schedules.bytes > 0);
+    assert.ok(sizes.reports.bytes > 0);
+
+    // Clearing reports must NOT delete proxies or schedules
+    store.clearDataCategory('reports');
+    assert.equal(store.state.runReports.length, 0);
+    assert.equal(store.state.proxies.length, 1);
+    assert.equal(store.state.schedules.length, 1);
+
+    const logger = new CrashLogger(tmpDir);
+    logger.recordAction('Opened Automation');
+    logger.recordError('TEST ERR', 'UnitTest', new Error('Sample boom'));
+    const txt = logger.readCrashLog();
+    assert.ok(txt.includes('Sample boom'));
+    assert.equal(logger.clearCrashLog(), true);
+    assert.equal(logger.readCrashLog(), '');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

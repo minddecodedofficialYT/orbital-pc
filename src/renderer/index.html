@@ -23,8 +23,12 @@
           <button class="nav-item" data-tab="automation">New Automation</button>
           <button class="nav-item" data-tab="sessions">Live Sessions <span id="nav-sessions-badge" class="pill-count">0</span></button>
           <button class="nav-item" data-tab="proxies">Proxy Engine <span id="nav-proxies-badge" class="pill-count">0</span></button>
+          <button class="nav-item" data-tab="vpn">VPN <span class="pill-count">PENDING</span></button>
           <button class="nav-item" data-tab="schedules">Schedules <span id="nav-schedules-badge" class="pill-count">0</span></button>
-          <button class="nav-item" data-tab="reports">Profile, Analytics &amp; Settings</button>
+          <button class="nav-item" data-tab="diagnostics">Privacy Diagnostics</button>
+          <button class="nav-item" data-tab="devices">Device Isolation</button>
+          <button class="nav-item" data-tab="storage">Data &amp; Storage</button>
+          <button class="nav-item" data-tab="reports">Profile &amp; Settings</button>
         </nav>
       </div>
 
@@ -120,9 +124,10 @@
           </div>
 
           <!-- 2. COMMUNITY BUTTONS DIRECTLY ABOVE MODE -->
-          <div class="community-row">
-            <button id="btn-join-telegram" class="comm-btn tg">Join Telegram (@orbitaloofficial)</button>
-            <button id="btn-join-whatsapp" class="comm-btn wa">Join WhatsApp Community</button>
+          <div class="community-row" style="grid-template-columns:repeat(3,1fr);">
+            <button id="btn-join-telegram" class="comm-btn tg">Telegram (@orbitaloofficial)</button>
+            <button id="btn-join-youtube" class="comm-btn" style="border-color:rgba(220,38,69,0.45);color:#dc2645;">YouTube Channel</button>
+            <button id="btn-join-whatsapp" class="comm-btn wa">WhatsApp Community</button>
           </div>
 
           <!-- 3. SIX AUTOMATION MODES + AUTO AGENT FLOW -->
@@ -178,8 +183,10 @@
               <div class="seg-group">
                 <button class="seg-btn active" data-routing="AUTO">Auto Pool</button>
                 <button class="seg-btn" data-routing="DIRECT">Direct IP</button>
+                <button class="seg-btn" data-routing="VPN">VPN (Pending)</button>
               </div>
             </div>
+            <div id="routing-vpn-pending-banner" class="banner-info hidden small-mt">VPN Coming Soon — pages are blocked in VPN mode to prevent leaks (PENDING).</div>
             <div id="routing-pool-controls" class="small-mt">
               <div class="chip-grid" id="routing-section-toggles">
                 <label class="tick-chip"><input type="checkbox" id="pool-rotating" checked /> My Rotating (<span id="cnt-rot">0</span>)</label>
@@ -359,6 +366,7 @@
             <h1>Proxy Engine</h1>
           </div>
           <div class="row-gap">
+            <label class="tick-chip"><input id="px-name-hide-toggle" type="checkbox" checked /> Hide Provider / IP (Name-Hide)</label>
             <button id="btn-test-section-proxies" class="btn-soft">Test Section (Batch)</button>
             <button id="btn-export-working-proxies" class="btn-soft">Export Working (.txt)</button>
             <button id="btn-sync-free-proxies" class="btn-soft">Sync Server Free</button>
@@ -380,6 +388,87 @@
             <button class="subtab-btn" data-my-filter="MY_FIXED">Fixed IP / Sticky</button>
           </div>
           <div id="proxy-list-container" class="proxy-list"></div>
+        </div>
+      </section>
+
+      <!-- VPN (HONEST PENDING / FAIL-CLOSED) -->
+      <section id="tab-vpn" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">ENCRYPTED TUNNEL STATUS</div>
+            <h1>Orbital VPN</h1>
+          </div>
+          <span class="badge amber">PENDING</span>
+        </div>
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>VPN Tunnel Engine Status</h3>
+              <p class="muted">Real native encrypted VPN tunnel integration for Windows PC is not implemented yet.</p>
+            </div>
+            <span class="badge amber">Engine: PENDING (Fail-Closed)</span>
+          </div>
+          <div class="banner-info small-mt">
+            VPN Coming Soon — Orbital will NEVER claim "VPN Connected" or route your traffic without a genuine encrypted tunnel. Selecting VPN mode blocks page loads fail-closed to prevent IP leaks.
+          </div>
+          <div class="row-gap small-mt">
+            <button id="btn-vpn-try-connect" class="btn-soft">Test VPN Tunnel</button>
+            <button id="btn-vpn-use-proxy" class="btn-gradient">Use Proxy Engine Instead</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- PRIVACY DIAGNOSTICS -->
+      <section id="tab-diagnostics" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">REAL-TIME TAB AUDIT (NO FAKE PASS)</div>
+            <h1>Privacy Diagnostics</h1>
+          </div>
+          <button id="btn-run-all-diagnostics" class="btn-gradient">Run Live Tab Checks</button>
+        </div>
+        <div class="card">
+          <p class="muted">Shows real verified checks for currently running tabs (Exit IP, Timezone/Locale match, WebRTC/DNS leak status, Navigator &amp; Battery parity). When no live tab is running, checks remain honestly <strong>PENDING</strong>.</p>
+          <div id="privacy-diag-container" class="col-stack small-mt"></div>
+        </div>
+      </section>
+
+      <!-- DEVICE ISOLATION (35 PRESETS + LIVE ASSIGNMENT) -->
+      <section id="tab-devices" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">35 ISOLATED HARDWARE PROFILES</div>
+            <h1>Device Isolation</h1>
+          </div>
+          <div class="row-gap">
+            <button class="sel-chip active btn-dev-filter" data-devcat="ALL">All (35)</button>
+            <button class="sel-chip btn-dev-filter" data-devcat="MOBILE">Mobile</button>
+            <button class="sel-chip btn-dev-filter" data-devcat="TABLET">Tablet</button>
+            <button class="sel-chip btn-dev-filter" data-devcat="DESKTOP">Desktop</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Active Tab Preset Assignments</h3>
+          <div id="dev-live-assignments" class="muted small-mt">No running tabs right now.</div>
+        </div>
+        <div class="card">
+          <h3>Available Device Presets (<span id="dev-presets-count">35</span>)</h3>
+          <div id="dev-presets-grid" class="tab-cards-grid small-mt"></div>
+        </div>
+      </section>
+
+      <!-- DATA & STORAGE MANAGER -->
+      <section id="tab-storage" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">LOCAL WORKSPACE STORAGE</div>
+            <h1>Data &amp; Storage Manager</h1>
+          </div>
+          <button id="btn-refresh-storage" class="btn-soft">Refresh Sizes</button>
+        </div>
+        <div class="card">
+          <p class="muted">Inspect storage size per category and clear individual categories safely. Clearing one category never deletes your proxies or schedules unless specifically chosen.</p>
+          <div id="storage-categories-list" class="col-stack small-mt"></div>
         </div>
       </section>
 
@@ -437,10 +526,35 @@
 
         <div class="card">
           <div class="card-head-row">
-            <h3>Engine Preferences, RAM Guard &amp; Workspace Backup</h3>
+            <div>
+              <h3>Profile Summary &amp; Usage Stats</h3>
+              <p class="muted" id="profile-summary-line">Orbital PC v1.0.0 · Last Run: Never</p>
+            </div>
+            <div class="row-gap">
+              <button id="btn-check-admin-now" class="btn-soft">Check Updates / Panel</button>
+              <button id="btn-view-crash-log" class="btn-soft">View Crash Log</button>
+            </div>
+          </div>
+          <div class="stats-grid small-mt">
+            <div class="card stat-card"><div class="stat-val" id="prof-version">v1.0.0</div><div class="stat-lbl">App Version</div></div>
+            <div class="card stat-card"><div class="stat-val" id="prof-sessions">0</div><div class="stat-lbl">Total Sessions</div></div>
+            <div class="card stat-card"><div class="stat-val" id="prof-tabs">0</div><div class="stat-lbl">Total Tabs Run</div></div>
+            <div class="card stat-card"><div class="stat-val" id="prof-last-run" style="font-size:13px;">Never</div><div class="stat-lbl">Last Run</div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <h3>Engine Preferences, Theme, Privacy &amp; Backup</h3>
             <span class="badge" id="reports-ram-badge">RAM: --%</span>
           </div>
           <div class="form-row">
+            <label>App Theme
+              <select id="set-theme">
+                <option value="dark">Dark (Default Orbital Look)</option>
+                <option value="light">Light (Crisp White)</option>
+              </select>
+            </label>
             <label>Preferred Browser Engine
               <select id="set-browser-pref">
                 <option value="AUTO">Auto (Bundled Chromium -> Chrome -> Edge)</option>
@@ -455,6 +569,10 @@
             <label>RAM Guard Pause Threshold (%)
               <input id="set-ram-threshold" type="number" min="55" max="95" value="85" />
             </label>
+          </div>
+          <div class="chip-grid small-mt">
+            <label class="tick-chip"><input id="set-proxy-name-hide" type="checkbox" checked /> Hide Proxy IP/Provider in UI (Name-Hide)</label>
+            <label class="tick-chip"><input id="set-start-windows" type="checkbox" /> Start with Windows (Auto-launch in Tray)</label>
           </div>
           <div class="row-gap small-mt">
             <button id="btn-save-settings" class="btn-gradient">Save Settings</button>
@@ -879,6 +997,71 @@
       <div id="env-check-grid" class="env-grid"></div>
       <div class="row-gap small-mt">
         <button class="btn-gradient" data-close-modal="modal-env-check">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CRASH LOG VIEWER -->
+  <div id="modal-crash-log" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="card-head-row">
+        <h3 style="margin:0;">Local Crash &amp; Error Log</h3>
+        <span class="muted" id="crash-log-path">Local only (no auto-upload)</span>
+      </div>
+      <pre id="crash-log-content" class="log-box" style="max-height:320px;">No errors recorded.</pre>
+      <div class="row-gap small-mt">
+        <button id="btn-clear-crash-log" class="btn-danger">Clear Crash Log</button>
+        <button class="btn-gradient" data-close-modal="modal-crash-log">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADMIN ANNOUNCEMENT NOTIFICATION -->
+  <div id="modal-admin-notif" class="modal hidden">
+    <div class="modal-card">
+      <div class="kicker">ORBITAL ANNOUNCEMENT</div>
+      <h3 id="admin-notif-title" style="margin:0;">Notice</h3>
+      <p id="admin-notif-text" class="muted" style="white-space:pre-wrap;"></p>
+      <div class="row-gap small-mt">
+        <button id="btn-admin-notif-open" class="btn-gradient hidden">Open Link</button>
+        <button id="btn-admin-notif-close" class="btn-soft">Dismiss</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- WELCOME OVERLAY (FIRST LAUNCH ONCE) -->
+  <div id="welcome-overlay" class="gate-overlay hidden">
+    <div class="gate-card">
+      <div class="row-gap">
+        <div class="brand-logo">O</div>
+        <div>
+          <div class="kicker">ORBITAL PC STUDIO · v1.0.0</div>
+          <h2 style="margin:2px 0 0;">Welcome to Orbital PC</h2>
+        </div>
+      </div>
+      <p class="muted" style="line-height:1.55;">
+        Isolated multi-tab Chromium automation built for desktop privacy:
+        separate exit IP, timezone, locale, 35 hardware presets, leak-zero WebRTC/DNS shields, organic traffic entries, and clean context wipe on every cycle.
+      </p>
+      <div class="row-gap">
+        <span class="badge green">Dedicated Chromium Isolation</span>
+        <span class="badge">24h Per-Site IP Cooldown</span>
+        <span class="badge">Background Tray Scheduler</span>
+      </div>
+      <button id="btn-welcome-continue" class="btn-gradient" style="width:100%;padding:12px;">Continue to Home</button>
+    </div>
+  </div>
+
+  <!-- NON-DISMISSIBLE ADMIN GATE (VERSION BLOCK / MAINTENANCE / FORCE UPDATE) -->
+  <div id="admin-gate-overlay" class="gate-overlay hidden">
+    <div class="gate-card">
+      <div class="kicker" id="admin-gate-kicker">ORBITAL CONTROL</div>
+      <h2 id="admin-gate-title" style="margin:0;">Action Required</h2>
+      <p id="admin-gate-message" class="muted" style="white-space:pre-wrap;line-height:1.5;"></p>
+      <div class="row-gap">
+        <button id="btn-admin-gate-download" class="btn-gradient hidden">Download Latest Update</button>
+        <button id="btn-admin-gate-tg" class="btn-soft">Join Telegram</button>
+        <button id="btn-admin-gate-retry" class="btn-soft">Recheck Status</button>
       </div>
     </div>
   </div>
