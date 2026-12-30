@@ -42,25 +42,165 @@ function randRange(min, max) {
 }
 
 /**
- * Slow Stop-and-Read segmented scroll matching Orbital Mobile SlowScrollEngine behaviour.
+ * Consecutive same-error signature tracker matching Android AutoStopRulesEvaluator.
+ */
+class ConsecutiveFailureTracker {
+  constructor() {
+    this.lastSignature = null;
+    this.consecutiveCount = 0;
+  }
+
+  static normalizeSignature(raw) {
+    const cleaned = String(raw || '').trim();
+    if (!cleaned) return null;
+    const upper = cleaned.toUpperCase();
+    if (upper.includes('429')) return 'HTTP 429';
+    if (upper.includes('403')) return 'HTTP 403';
+    if (upper.includes('503')) return 'HTTP 503';
+    if (upper.includes('502')) return 'HTTP 502';
+    if (upper.includes('500')) return 'HTTP 500';
+    if (upper.includes('DNS') || upper.includes('ERR_NAME')) return 'DNS / Host Lookup Failed';
+    if (upper.includes('TIMEOUT') || upper.includes('TIMED OUT')) return 'Connection Timed Out';
+    if (upper.includes('REFUSED') || upper.includes('RESET')) return 'Connection Refused';
+    if (upper.includes('PROXY')) return 'Proxy Verification Failed';
+    if (upper.includes('SSL') || upper.includes('CERT')) return 'SSL / Certificate Error';
+    return cleaned.slice(0, 64);
+  }
+
+  recordOutcome(rawFailure) {
+    const sig = ConsecutiveFailureTracker.normalizeSignature(rawFailure);
+    if (!sig) {
+      this.lastSignature = null;
+      this.consecutiveCount = 0;
+      return 0;
+    }
+    if (sig === this.lastSignature) {
+      this.consecutiveCount += 1;
+    } else {
+      this.lastSignature = sig;
+      this.consecutiveCount = 1;
+    }
+    return this.consecutiveCount;
+  }
+
+  reset() {
+    this.lastSignature = null;
+    this.consecutiveCount = 0;
+  }
+}
+
+/**
+ * Global Automation Pacer matching Android GlobalAutomationPacer so parallel
+ * sessions or rapid slot spawns maintain realistic minimum spacing.
+ */
+const GlobalAutomationPacer = {
+  _lastLaunchMs: 0,
+  async waitSlotGap(minGapMs = 1800) {
+    const now = Date.now();
+    const waitMs = Math.max(0, (this._lastLaunchMs + minGapMs) - now);
+    this._lastLaunchMs = Math.max(now, this._lastLaunchMs + minGapMs);
+    if (waitMs > 0) await sleep(waitMs);
+  },
+};
+
+function classifyPostLength(wordCount = 0, scrollHeightPx = 0, viewportHeightPx = 800) {
+  if (wordCount > 0) {
+    if (wordCount <= 800) return { label: 'small', minSegFrac: 0.50, maxSegFrac: 0.65, minMoveMs: 1600, maxMoveMs: 2400, minPauseMs: 1100, maxPauseMs: 2400 };
+    if (wordCount <= 2000) return { label: 'medium', minSegFrac: 0.60, maxSegFrac: 0.80, minMoveMs: 1400, maxMoveMs: 2200, minPauseMs: 850, maxPauseMs: 1900 };
+    return { label: 'large', minSegFrac: 0.72, maxSegFrac: 0.88, minMoveMs: 1200, maxMoveMs: 2000, minPauseMs: 650, maxPauseMs: 1600 };
+  }
+  const vh = Math.max(320, viewportHeightPx);
+  const screens = Math.max(vh, scrollHeightPx) / vh;
+  if (screens <= 4.5) return { label: 'small', minSegFrac: 0.50, maxSegFrac: 0.65, minMoveMs: 1600, maxMoveMs: 2400, minPauseMs: 1100, maxPauseMs: 2400 };
+  if (screens <= 9.5) return { label: 'medium', minSegFrac: 0.60, maxSegFrac: 0.80, minMoveMs: 1400, maxMoveMs: 2200, minPauseMs: 850, maxPauseMs: 1900 };
+  return { label: 'large', minSegFrac: 0.72, maxSegFrac: 0.88, minMoveMs: 1200, maxMoveMs: 2000, minPauseMs: 650, maxPauseMs: 1600 };
+}
+
+function rollSessionBudget(seed) {
+  const useLong = ((Math.abs(seed) >>> 3) & 1) === 1;
+  const targetMs = useLong
+    ? Math.round(randRange(8 * 60000, 15 * 60000))
+    : Math.round(randRange(3 * 60000, 5 * 60000));
+  return { useLong, targetMs };
+}
+
+function pickBackNavigationMode(seed) {
+  const r = ((Math.abs(seed ^ 0x5B2A19) % 100) / 100);
+  if (r < 0.35) return 'BROWSER_BACK';
+  if (r < 0.65) return 'SWIPE_BACK';
+  if (r < 0.85) return 'LINK_AND_RETURN';
+  return 'SYSTEM_BACK';
+}
+
+/**
+ * Curved quadratic-Bezier mouse trail approach + ±3..7px jitter + random 40-90ms hold + post-click drift.
+ */
+async function performCurvedBezierClick(page, targetBox, { seed = 1, geom = { viewportWidth: 412, viewportHeight: 800 } } = {}) {
+  const vw = (geom && geom.viewportWidth) || 412;
+  const vh = (geom && geom.viewportHeight) || 800;
+  const cx = targetBox ? (targetBox.x + targetBox.width * 0.5) : vw * 0.5;
+  const cy = targetBox ? (targetBox.y + targetBox.height * 0.5) : vh * 0.5;
+  const maxJx = targetBox ? Math.min(7, Math.max(2, targetBox.width * 0.25)) : 5;
+  const maxJy = targetBox ? Math.min(7, Math.max(2, targetBox.height * 0.25)) : 5;
+  const clickX = Math.max(4, Math.min(vw - 4, cx + randRange(-maxJx, maxJx)));
+  const clickY = Math.max(4, Math.min(vh - 4, cy + randRange(-maxJy, maxJy)));
+
+  const startX = Math.max(8, Math.min(vw - 8, clickX + randRange(-140, 140)));
+  const startY = Math.max(8, Math.min(vh - 8, clickY + randRange(-180, 180)));
+  const ctrlX = (startX + clickX) * 0.5 + randRange(-45, 45);
+  const ctrlY = (startY + clickY) * 0.5 + randRange(-45, 45);
+  const waypoints = 2 + (Math.abs(seed) % 3); // 2..4 curved waypoints
+
+  for (let i = 1; i <= waypoints; i++) {
+    const t = i / (waypoints + 1);
+    const mt = 1 - t;
+    const wx = mt * mt * startX + 2 * mt * t * ctrlX + t * t * clickX;
+    const wy = mt * mt * startY + 2 * mt * t * ctrlY + t * t * clickY;
+    await page.mouse.move(wx, wy, { steps: 3 }).catch(() => {});
+    await sleep(Math.round(randRange(28, 72)));
+  }
+
+  await page.mouse.move(clickX, clickY, { steps: 2 }).catch(() => {});
+  await page.mouse.down().catch(() => {});
+  await sleep(Math.round(randRange(40, 90))); // Random 40-90ms touch/click press hold
+  await page.mouse.up().catch(() => {});
+
+  // 1 subtle post-click follow-through drift
+  const driftX = Math.max(4, Math.min(vw - 4, clickX + randRange(-18, 18)));
+  const driftY = Math.max(4, Math.min(vh - 4, clickY + randRange(-14, 14)));
+  await sleep(Math.round(randRange(45, 110)));
+  await page.mouse.move(driftX, driftY, { steps: 2 }).catch(() => {});
+}
+
+/**
+ * Slow Stop-and-Read segmented scroll matching Orbital Mobile SlowScrollEngine behaviour:
+ * classifies SMALL / MEDIUM / LARGE posts, inserts long 4-6s reading stops, and optional re-scroll UP nudges.
  */
 async function slowReadScrollToPercent(page, targetPct, speedMult = 1.0, isStopped = () => false) {
-  const info = await page.evaluate(() => ({
-    y: window.scrollY || 0,
-    maxY: Math.max(0, (document.documentElement.scrollHeight || document.body.scrollHeight || 0) - window.innerHeight),
-    vh: window.innerHeight || 720,
-  })).catch(() => ({ y: 0, maxY: 1200, vh: 720 }));
+  const info = await page.evaluate(() => {
+    const text = (document.body && document.body.innerText) || '';
+    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+    return {
+      y: window.scrollY || 0,
+      maxY: Math.max(0, (document.documentElement.scrollHeight || document.body.scrollHeight || 0) - window.innerHeight),
+      vh: window.innerHeight || 720,
+      words,
+    };
+  }).catch(() => ({ y: 0, maxY: 1200, vh: 720, words: 900 }));
 
+  const postClass = classifyPostLength(info.words, info.maxY + info.vh, info.vh);
   const targetY = Math.round(info.maxY * Math.max(0, Math.min(100, targetPct)) / 100);
   let curY = info.y;
   if (Math.abs(targetY - curY) < 25) return;
 
   const dir = targetY >= curY ? 1 : -1;
+  let segCount = 0;
   while ((dir > 0 ? curY < targetY - 15 : curY > targetY + 15) && !isStopped()) {
-    const segFrac = randRange(0.55, 0.80);
-    const stepPx = Math.min(Math.abs(targetY - curY), Math.round(info.vh * segFrac));
-    const subChunks = Math.max(6, Math.round(stepPx / 48));
-    const segDurationMs = Math.round(randRange(1250, 2250) * speedMult);
+    segCount += 1;
+    const segFrac = randRange(postClass.minSegFrac, postClass.maxSegFrac);
+    const stepPx = Math.min(Math.abs(targetY - curY), Math.max(40, Math.round(info.vh * segFrac)));
+    const subChunks = Math.max(6, Math.round(stepPx / 46));
+    const segDurationMs = Math.round(randRange(postClass.minMoveMs, postClass.maxMoveMs) * speedMult);
     const perChunkMs = Math.max(22, Math.round(segDurationMs / subChunks));
 
     for (let i = 0; i < subChunks && !isStopped(); i++) {
@@ -68,38 +208,61 @@ async function slowReadScrollToPercent(page, targetPct, speedMult = 1.0, isStopp
       await sleep(perChunkMs);
     }
     curY += dir * stepPx;
-    if (!isStopped()) {
-      // Natural reading micro-pause between scroll segments
-      await sleep(Math.round(randRange(450, 1250) * speedMult));
+    if (isStopped()) break;
+
+    // Occasional 4-6s long reading stop on medium/large articles; otherwise natural micro-pause
+    if (postClass.label !== 'small' && segCount % 3 === 0 && Math.random() < 0.45) {
+      await sleep(Math.round(randRange(4000, 6000) * speedMult));
+    } else {
+      await sleep(Math.round(randRange(postClass.minPauseMs, postClass.maxPauseMs) * speedMult));
+    }
+
+    // Occasional subtle re-read nudge upward while scrolling down
+    if (dir > 0 && segCount >= 2 && Math.random() < 0.22 && !isStopped()) {
+      const upPx = Math.round(info.vh * randRange(0.06, 0.14));
+      await page.mouse.wheel(0, -upPx).catch(() => {});
+      curY = Math.max(0, curY - upPx);
+      await sleep(Math.round(randRange(700, 1400) * speedMult));
     }
   }
 }
 
-async function dismissCommonOverlays(page) {
-  await page.evaluate(() => {
-    const confirmRe = /^(yes|i\s*agree|accept|confirm|continue|enter\s*site|i\s*am\s*(over\s*)?18|18\+|21\+)$/i;
-    const closeRe = /^(close|dismiss|no\s*thanks|skip|got\s*it|ok|x|×)$/i;
-    const btns = Array.from(document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'));
-    for (const el of btns) {
-      const r = el.getBoundingClientRect();
-      if (r.width < 12 || r.height < 12 || r.top < 0 || r.top > window.innerHeight) continue;
-      const txt = String(el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
-      if (!txt) continue;
-      const inModal = Boolean(el.closest('[role="dialog"], .modal, [class*="modal"], [class*="gate"], [class*="popup"], [class*="overlay"]'));
-      if (inModal && confirmRe.test(txt)) {
-        el.click();
-        return 'gate-confirm';
+async function dismissCommonOverlays(page, geom = { viewportWidth: 412, viewportHeight: 800 }) {
+  // 1. Age-gate confirm priority with up to 3 attempts + disappearance verify, ignoring small notification popups
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const gateTarget = await page.evaluate(() => {
+      const confirmRe = /^(yes|i\s*agree|accept|confirm|continue|enter\s*site|i\s*am\s*(over\s*)?18|18\+|21\+)$/i;
+      const closeRe = /^(close|dismiss|no\s*thanks|skip|got\s*it|ok|x|×)$/i;
+      const btns = Array.from(document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'));
+      for (const el of btns) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 16 || r.height < 16 || r.top < 0 || r.top > window.innerHeight) continue;
+        const modal = el.closest('[role="dialog"], .modal, [class*="modal"], [class*="gate"], [class*="popup"], [class*="overlay"]');
+        if (!modal) continue;
+        const mr = modal.getBoundingClientRect();
+        // Ignore tiny toast/notification popups matching AdsWalaAdaptiveEngine (:608-615)
+        if (mr.width < 220 && mr.height < 95) continue;
+        const txt = String(el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
+        if (!txt) continue;
+        if (confirmRe.test(txt)) {
+          return { kind: 'gate', box: { x: r.left, y: r.top, width: r.width, height: r.height } };
+        }
+        if (closeRe.test(txt) && Math.random() < 0.7) {
+          return { kind: 'overlay', box: { x: r.left, y: r.top, width: r.width, height: r.height } };
+        }
       }
-      if (inModal && closeRe.test(txt)) {
-        el.click();
-        return 'overlay-close';
-      }
-    }
-    return '';
-  }).catch(() => '');
+      return null;
+    }).catch(() => null);
+
+    if (!gateTarget || !gateTarget.box) break;
+    await sleep(Math.round(randRange(900, 1700)));
+    await performCurvedBezierClick(page, gateTarget.box, { seed: attempt + 17, geom });
+    await sleep(750);
+    if (gateTarget.kind === 'overlay') break;
+  }
 }
 
-async function pickAndClickSameDomainLink(page, seed = 1) {
+async function pickAndClickSameDomainLink(page, seed = 1, geom = { viewportWidth: 412, viewportHeight: 800 }) {
   const beforeUrl = page.url();
   const hit = await page.evaluate((s) => {
     const curHost = location.hostname.replace(/^www\./, '').toLowerCase();
@@ -121,7 +284,7 @@ async function pickAndClickSameDomainLink(page, seed = 1) {
       const txtLen = String(a.innerText || '').trim().length;
       if (!hasImg && txtLen < 4) continue;
       const score = (inMain ? 10 : 3) + (hasImg ? 4 : 0) + (txtLen >= 10 ? 3 : 1);
-      candidates.push({ href, score, rect: { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5 } });
+      candidates.push({ href, score });
     }
     if (!candidates.length) return null;
     candidates.sort((a, b) => b.score - a.score);
@@ -140,10 +303,16 @@ async function pickAndClickSameDomainLink(page, seed = 1) {
 
   if (!hit) return { clicked: false, urlChanged: false, href: '' };
 
-  await page.locator('a[data-wk-picked="1"]').first().scrollIntoViewIfNeeded().catch(() => {});
-  await page.locator('a[data-wk-picked="1"]').first().click({ timeout: 6000 }).catch(async () => {
-    await page.goto(hit, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
-  });
+  const loc = page.locator('a[data-wk-picked="1"]').first();
+  await loc.scrollIntoViewIfNeeded().catch(() => {});
+  const box = await loc.boundingBox().catch(() => null);
+  if (box) {
+    await performCurvedBezierClick(page, box, { seed, geom });
+  } else {
+    await loc.click({ timeout: 6000 }).catch(async () => {
+      await page.goto(hit, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+    });
+  }
   await sleep(2200);
   const afterUrl = page.url();
   if (afterUrl === beforeUrl) {
@@ -295,6 +464,8 @@ class AutomationRunner {
       activeExitIps: new Map(),
       usedPresetIds: new Set(),
       noRepeatGuard: new OrganicNoRepeatGuard(),
+      failureTracker: new ConsecutiveFailureTracker(),
+      lastGlobalClickAtMs: 0,
       consecutiveErrors: 0,
       browser: null,
       stopped: false,
@@ -453,18 +624,22 @@ class AutomationRunner {
 
               if (outcome && outcome.ok) {
                 session.consecutiveErrors = 0;
+                session.failureTracker.reset();
                 slotSucceeded = true;
                 break;
               }
               if (session.stopped) break;
 
               session.consecutiveErrors += 1;
+              const sameSigCount = session.failureTracker.recordOutcome(outcome && outcome.reason ? outcome.reason : 'Tab Error');
               if (outcome && outcome.failedProxyId) {
                 triedFailedIds.add(outcome.failedProxyId);
               }
-              if (session.consecutiveErrors >= 12) {
+              if (session.consecutiveErrors >= 12 || sameSigCount >= 3 * Math.max(1, activeCap)) {
                 session.status = 'ERROR';
-                session.statusMessage = 'Auto-stopped: 12 consecutive tab/proxy failures.';
+                session.statusMessage = sameSigCount >= 3 * Math.max(1, activeCap)
+                  ? `Auto-stopped: repeated failure signature (${session.failureTracker.lastSignature})`
+                  : 'Auto-stopped: 12 consecutive tab/proxy failures.';
                 session.stopped = true;
                 this.pushSessionLog(session, session.statusMessage);
                 break;
@@ -778,10 +953,33 @@ class AutomationRunner {
       const scrollMax = Math.max(scrollMin, Number(session.spec.scrollMaxSec || settings.scrollMaxSec || 10));
 
       for (let linkIdx = 0; linkIdx < linksPlan.length && !session.stopped; linkIdx++) {
+        await GlobalAutomationPacer.waitSlotGap(1200);
         const planItem = linksPlan[linkIdx];
         const linkUrl = planItem.url;
         tabEntry.currentUrl = linkUrl;
         let orgRes = null;
+
+        // Stage-2 Post-Load WebRTC Guard: ensure no private LAN IPv4 leaks before touching targetUrl
+        if (isProxyActive && linkIdx === 0) {
+          const rtcLeakIp = await page.evaluate(() => new Promise((resolve) => {
+            try {
+              const pc = new RTCPeerConnection({ iceServers: [] });
+              pc.createDataChannel('chk');
+              let done = false;
+              const fin = (val) => { if (!done) { done = true; try { pc.close(); } catch {} resolve(val); } };
+              setTimeout(() => fin(''), 900);
+              pc.onicecandidate = (ev) => {
+                if (!ev || !ev.candidate || !ev.candidate.candidate) { fin(''); return; }
+                const m = ev.candidate.candidate.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+                if (m) fin(m[1]);
+              };
+              pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => fin(''));
+            } catch { resolve(''); }
+          })).catch(() => '');
+          if (rtcLeakIp && isPrivateOrLocalIp(rtcLeakIp)) {
+            throw new Error(`Stage-2 WebRTC leak blocked (${rtcLeakIp})`);
+          }
+        }
 
         if (linkIdx === 0 && orgCfg && orgCfg.enabled) {
           tabEntry.status = 'Organic Entry';
@@ -808,6 +1006,7 @@ class AutomationRunner {
 
         // Determine per-link steps vs global session mode
         const resolved = this.resolveStepsForLink(planItem, session);
+        let viewabilityStats = { maxDepthPct: (orgRes && orgRes.recommendedDepthPct) || 65, dwellMs: 0 };
         if (resolved.kind === 'CUSTOM_JS' && session.customJs) {
           tabEntry.stepLabel = 'Running Custom JS';
           await page.evaluate((code) => { try { eval(code); } catch (e) {} }, session.customJs);
@@ -830,7 +1029,7 @@ class AutomationRunner {
             scrollMax,
           });
         } else {
-          await this.executeWorkflowSteps({
+          viewabilityStats = await this.executeWorkflowSteps({
             steps: resolved.steps,
             page,
             tabEntry,
@@ -855,7 +1054,7 @@ class AutomationRunner {
             refererUrl: orgRes.referer || '',
             shimUsed: Boolean(orgRes.shimUsed),
             bounced,
-            scrollDepthPct: 65,
+            scrollDepthPct: Math.round(viewabilityStats.maxDepthPct || orgRes.recommendedDepthPct || 65),
             timingsJson: orgRes.timingsJson || '{}',
             fallbackReason: orgRes.fallbackReason || '',
             personaId: preset.id,
@@ -990,25 +1189,54 @@ class AutomationRunner {
 
   async executeWorkflowSteps({ steps, page, tabEntry, session, tabIndex, linkLabel, seed, geom, speedMult, humanTiming, smartAutoClick, randomizedWaits }) {
     const tabSpeedMult = speedMult * randRange(0.84, 1.22);
+    const budget = rollSessionBudget(seed);
+    const startedStepAtMs = Date.now();
     const homeUrl = page.url();
     const homeDomain = normalizeSiteDomain(homeUrl);
     let postUrl = '';
     let landingUrl = '';
+    let maxDepthPct = 0;
 
     const verifyGoBack = async (fallbackTargetUrl) => {
       const beforeBack = page.url();
-      await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-      await sleep(1600);
+      const navMode = pickBackNavigationMode(seed + Math.round(Date.now() % 97));
+      if (navMode === 'LINK_AND_RETURN' && Math.random() < 0.7) {
+        const hop = await pickAndClickSameDomainLink(page, seed + 55, geom);
+        if (hop.clicked) await sleep(Math.round(randRange(1800, 3200)));
+      } else if (navMode === 'SWIPE_BACK') {
+        const midY = Math.round(geom.viewportHeight * randRange(0.38, 0.58));
+        await page.mouse.move(14, midY).catch(() => {});
+        await page.mouse.down().catch(() => {});
+        await page.mouse.move(Math.min(geom.viewportWidth - 20, 260), midY + randRange(-12, 12), { steps: 10 }).catch(() => {});
+        await page.mouse.up().catch(() => {});
+        await sleep(900);
+      } else if (navMode === 'SYSTEM_BACK') {
+        await page.keyboard.press('Alt+ArrowLeft').catch(() => {});
+        await sleep(1100);
+      }
       if (page.url() === beforeBack) {
-        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 12000 }).catch(() => {});
-        await sleep(1200);
+        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        await sleep(1500);
       }
       if (page.url() === beforeBack && fallbackTargetUrl && fallbackTargetUrl !== beforeBack) {
         await page.goto(fallbackTargetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
       }
     };
 
+    const enforceSiblingClickSpread = async () => {
+      if ((session.liveTabs && session.liveTabs.size > 1) && session.lastGlobalClickAtMs > 0) {
+        const minSpread = Math.round(randRange(6000, 14000));
+        const waitMs = Math.max(0, (session.lastGlobalClickAtMs + minSpread) - Date.now());
+        if (waitMs > 0 && waitMs <= 15000) await sleep(waitMs);
+      }
+      session.lastGlobalClickAtMs = Date.now();
+    };
+
     for (let sIdx = 0; sIdx < steps.length && !session.stopped; sIdx++) {
+      if ((Date.now() - startedStepAtMs) >= budget.targetMs && sIdx >= Math.floor(steps.length * 0.7)) {
+        this.pushSessionLog(session, `Tab ${tabIndex + 1}: session length budget reached cleanly (${Math.round(budget.targetMs / 1000)}s).`);
+        break;
+      }
       const st = steps[sIdx];
       if (randomizedWaits && st.skippable && Math.random() < 0.15) {
         this.pushSessionLog(session, `Tab ${tabIndex + 1}: skipped optional step "${st.label}"`);
@@ -1027,7 +1255,7 @@ class AutomationRunner {
         const sec = randRange(lo, hi) * tabSpeedMult;
         await sleep(sec * 500);
         if (humanTiming) {
-          await page.mouse.move(randRange(60, geom.viewportWidth - 60), randRange(120, geom.viewportHeight - 120)).catch(() => {});
+          await page.mouse.move(randRange(60, geom.viewportWidth - 60), randRange(120, geom.viewportHeight - 120), { steps: 4 }).catch(() => {});
         }
         await sleep(sec * 500);
       } else if (low.startsWith('wait ')) {
@@ -1037,12 +1265,15 @@ class AutomationRunner {
       } else if (low.startsWith('scroll')) {
         const rMatch = low.match(/(\d+)\s*-\s*(\d+)/);
         const sMatch = low.match(/(\d+)/);
-        const pct = low.includes('bottom') ? 95 : (rMatch ? Math.round(randRange(Number(rMatch[1]), Number(rMatch[2]))) : (sMatch ? Number(sMatch[1]) : 50));
+        const jitterPct = Math.round(randRange(-5, 5));
+        const basePct = low.includes('bottom') ? 95 : (rMatch ? Math.round(randRange(Number(rMatch[1]), Number(rMatch[2]))) : (sMatch ? Number(sMatch[1]) : 50));
+        const pct = Math.max(8, Math.min(98, basePct + jitterPct));
+        if (pct > maxDepthPct) maxDepthPct = pct;
         await slowReadScrollToPercent(page, pct, tabSpeedMult, () => session.stopped);
         session.scrolls += 1;
         this.store.incrementStats({ scrolls: 1 });
       } else if (low.includes('overlay') || low.includes('dismiss banners')) {
-        await dismissCommonOverlays(page);
+        await dismissCommonOverlays(page, geom);
         await sleep(900);
       } else if (low.includes('redirect recovery')) {
         const cur = page.url();
@@ -1058,23 +1289,25 @@ class AutomationRunner {
         }
       } else if (low.includes('video ad')) {
         for (let t = 0; t < 2 && !session.stopped; t++) {
-          await page.mouse.move(randRange(80, geom.viewportWidth - 80), randRange(140, geom.viewportHeight * 0.6)).catch(() => {});
+          await page.mouse.move(randRange(80, geom.viewportWidth - 80), randRange(140, geom.viewportHeight * 0.6), { steps: 3 }).catch(() => {});
           await sleep(randRange(3200, 4400) * tabSpeedMult);
         }
-        await page.evaluate(() => {
+        const skipBox = await page.evaluate(() => {
           const skipRe = /(skip(\s*ad)?|close|dismiss|no thanks)/i;
           for (const el of document.querySelectorAll('button, [role="button"], a')) {
             const r = el.getBoundingClientRect();
             const txt = String(el.innerText || el.getAttribute('aria-label') || '').trim();
             if (r.width >= 14 && r.height >= 14 && skipRe.test(txt)) {
-              el.click();
-              break;
+              return { x: r.left, y: r.top, width: r.width, height: r.height };
             }
           }
-        }).catch(() => {});
+          return null;
+        }).catch(() => null);
+        if (skipBox) await performCurvedBezierClick(page, skipBox, { seed: seed + sIdx, geom });
       } else if (low.includes('landing internal link')) {
         if (Math.random() < 0.45) {
-          const res = await pickAndClickSameDomainLink(page, seed + sIdx);
+          await enforceSiblingClickSpread();
+          const res = await pickAndClickSameDomainLink(page, seed + sIdx, geom);
           if (res.clicked) {
             session.clicks += 1;
             this.store.incrementStats({ clicks: 1 });
@@ -1087,10 +1320,11 @@ class AutomationRunner {
         const pctMatch = low.match(/(\d+)\s*%/);
         const chance = pctMatch ? Number(pctMatch[1]) / 100 : 1.0;
         if (Math.random() <= chance) {
+          await enforceSiblingClickSpread();
           const beforeUrl = page.url();
-          let res = await pickAndClickSameDomainLink(page, seed + sIdx);
+          let res = await pickAndClickSameDomainLink(page, seed + sIdx, geom);
           if (!res.urlChanged && !session.stopped) {
-            res = await pickAndClickSameDomainLink(page, seed + sIdx + 7);
+            res = await pickAndClickSameDomainLink(page, seed + sIdx + 7, geom);
           }
           if (res.clicked && res.urlChanged) {
             session.clicks += 1;
@@ -1105,6 +1339,7 @@ class AutomationRunner {
       } else if (low.startsWith('go back')) {
         await verifyGoBack(postUrl || homeUrl);
       } else if (low.includes('landing activity')) {
+        maxDepthPct = Math.max(maxDepthPct, 68);
         await slowReadScrollToPercent(page, 35, tabSpeedMult, () => session.stopped);
         await sleep(randRange(4000, 8000) * tabSpeedMult);
         await slowReadScrollToPercent(page, 68, tabSpeedMult, () => session.stopped);
@@ -1118,6 +1353,9 @@ class AutomationRunner {
         await sleep(1800 * tabSpeedMult);
       }
     }
+    const dwellMs = Date.now() - startedStepAtMs;
+    this.pushSessionLog(session, `Impression tab=${tabIndex + 1} depth=${maxDepthPct || 50}% dwellMs=${dwellMs} viewable=true`);
+    return { maxDepthPct: maxDepthPct || 50, dwellMs };
   }
 
   async addLiveTab(sessionId) {
@@ -1388,4 +1626,13 @@ class AutomationRunner {
   }
 }
 
-module.exports = { AutomationRunner, slowReadScrollToPercent };
+module.exports = {
+  AutomationRunner,
+  ConsecutiveFailureTracker,
+  GlobalAutomationPacer,
+  slowReadScrollToPercent,
+  classifyPostLength,
+  rollSessionBudget,
+  pickBackNavigationMode,
+  performCurvedBezierClick,
+};

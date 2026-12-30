@@ -34,6 +34,82 @@ const DAY_NIGHT_HOURLY_WEIGHTS = [
 
 const BOT_BLOCK_TERMS = ['verify you are human', 'unusual traffic', 'are you a robot', 'captcha', 'bot, please verify', 'enable javascript and cookies to continue'];
 
+const DWELL_PHASES = {
+  SEARCH_HOME: [1800, 4200],
+  SEARCH_SERP: [3000, 8000],
+  SOCIAL_FEED: [2000, 7000],
+  SOCIAL_POST: [2000, 5000],
+  TARGET_LANDING: [6000, 14000],
+  INTERNAL_PAGE: [3500, 9000],
+};
+
+function nextGaussian(rng = Math.random) {
+  let u1 = 0;
+  let u2 = 0;
+  while (u1 <= 1e-7) u1 = rng();
+  u2 = rng();
+  return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+}
+
+const OrganicTimingEngine = {
+  DWELL_PHASES,
+  contentDwellMultiplier(contentCharCount = 0) {
+    if (contentCharCount <= 1200) return 1.0;
+    const extra = Math.max(0, Math.min(1, (contentCharCount - 1200) / 10800));
+    return 1.0 + extra;
+  },
+  sampleLognormalInRange(minMs, maxMs, rng = Math.random) {
+    const lo = Math.max(250, Number(minMs) || 500);
+    const hi = Math.max(lo, Number(maxMs) || lo);
+    if (hi === lo) return lo;
+    const z = Math.max(-2.2, Math.min(2.5, nextGaussian(rng)));
+    const rawExp = Math.exp(-1.15 + 0.65 * z);
+    const u = Math.max(0, Math.min(1, rawExp / (rawExp + 1.0)));
+    return Math.round(lo + (hi - lo) * u);
+  },
+  enforceNonConsecutiveGap(candidateMs, previousDurationMs, minAllowedMs, maxAllowedMs, rng = Math.random) {
+    const prev = Number(previousDurationMs || 0);
+    if (!prev || prev <= 0) return candidateMs;
+    const relDiff = Math.abs(candidateMs - prev) / prev;
+    if (relDiff >= 0.20) return candidateMs;
+    const lowBound = Math.round(prev * 0.78);
+    const highBound = Math.round(prev * 1.22);
+    const canGoHigh = highBound <= maxAllowedMs;
+    const canGoLow = lowBound >= minAllowedMs;
+    if (canGoHigh && (!canGoLow || rng() >= 0.5)) {
+      return Math.min(maxAllowedMs, highBound + Math.round(rng() * Math.max(100, (maxAllowedMs - highBound) / 3)));
+    }
+    if (canGoLow) {
+      return Math.max(minAllowedMs, lowBound - Math.round(rng() * Math.max(100, (lowBound - minAllowedMs) / 3)));
+    }
+    return (maxAllowedMs - prev >= prev - minAllowedMs) ? maxAllowedMs : minAllowedMs;
+  },
+  sampleDwellMs(phaseKey, { speedMultiplier = 1.0, contentCharCount = 0, previousDurationMs = 0, rng = Math.random } = {}) {
+    const range = DWELL_PHASES[phaseKey] || DWELL_PHASES.TARGET_LANDING;
+    const raw = this.sampleLognormalInRange(range[0], range[1], rng);
+    const contentFactor = phaseKey === 'TARGET_LANDING' ? this.contentDwellMultiplier(contentCharCount) : 1.0;
+    const mult = Math.max(0.7, Math.min(1.4, Number(speedMultiplier || 1.0)));
+    const jitter = 0.85 + rng() * 0.30; // ±15%
+    const computed = Math.max(600, Math.min(45000, Math.round(raw * contentFactor * mult * jitter)));
+    const minAllowed = Math.max(600, Math.round(range[0] * 0.65));
+    const maxAllowed = phaseKey === 'TARGET_LANDING' ? 45000 : Math.round(range[1] * 1.65);
+    return this.enforceNonConsecutiveGap(computed, previousDurationMs, minAllowed, maxAllowed, rng);
+  },
+};
+
+const OrganicBehaviourDepth = {
+  sampleUniqueScrollDepthPct(prevDepthPct = null, rng = Math.random) {
+    const candidates = [];
+    for (let d = 35; d <= 95; d += 5) {
+      if (prevDepthPct === null || prevDepthPct === undefined || Math.abs(d - prevDepthPct) >= 10) {
+        candidates.push(d);
+      }
+    }
+    const pool = candidates.length ? candidates : [45, 65, 80];
+    return pool[Math.floor(rng() * pool.length)];
+  },
+};
+
 /**
  * Mirrors Android OrganicNoRepeatGuard:
  * 1) Never repeats the same keyword consecutively when >=2 keywords exist.
@@ -46,6 +122,14 @@ class OrganicNoRepeatGuard {
     this.recentEngines = [];
     this.recentSocials = [];
     this.landingVisitedAtMs = new Map();
+    this.lastDwellMs = 0;
+    this.lastScrollDepthPct = null;
+  }
+
+  nextScrollDepthPct() {
+    const d = OrganicBehaviourDepth.sampleUniqueScrollDepthPct(this.lastScrollDepthPct);
+    this.lastScrollDepthPct = d;
+    return d;
   }
 
   pickKeyword(keywords, fallbackTopic) {
@@ -235,8 +319,9 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, 
           continue;
         }
 
-        // Initial SERP dwell (3-8s) + micro-scroll BEFORE looking for target link
-        const dwellMs = Math.round((3000 + Math.random() * 5000) * speed);
+        // Initial SERP lognormal dwell (3-8s) + micro-scroll BEFORE looking for target link
+        const dwellMs = OrganicTimingEngine.sampleDwellMs('SEARCH_SERP', { speedMultiplier: speed, previousDurationMs: guard.lastDwellMs });
+        guard.lastDwellMs = dwellMs;
         await sleep(dwellMs * 0.5);
         await page.mouse.wheel(0, 180 + Math.round(Math.random() * 240));
         await sleep(dwellMs * 0.5);
@@ -261,6 +346,7 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, 
             page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {}),
             page.click(matchSelector).catch(() => {}),
           ]);
+          const charCnt = await page.evaluate(() => ((document.body && document.body.innerText) || '').length).catch(() => 1800);
           return {
             source: 'SEARCH',
             engineOrPlatform: eng,
@@ -269,7 +355,10 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, 
             referer: serpUrl,
             shimUsed: false,
             fallbackReason: fallbackNote,
-            timingsJson: JSON.stringify({ serpDwellMs: dwellMs, speed }),
+            recommendedDepthPct: guard.nextScrollDepthPct(),
+            contentCharCount: charCnt,
+            targetLandingDwellMs: OrganicTimingEngine.sampleDwellMs('TARGET_LANDING', { speedMultiplier: speed, contentCharCount: charCnt, previousDurationMs: guard.lastDwellMs }),
+            timingsJson: JSON.stringify({ serpDwellMs: dwellMs, charCnt, speed }),
           };
         }
 
@@ -277,6 +366,7 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, 
         logFn(`No SERP click match on ${eng} -> continuing with search referer`);
         const didHome = await applyHomepageFirstIfRolled({ page, targetUrl, homepageFirstChancePct: hpFirstPct, speed, referer: serpUrl, logFn });
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 35000, referer: didHome ? (new URL(targetUrl).origin + '/') : serpUrl });
+        const charCnt = await page.evaluate(() => ((document.body && document.body.innerText) || '').length).catch(() => 1800);
         return {
           source: 'SEARCH',
           engineOrPlatform: eng,
@@ -285,7 +375,10 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, 
           referer: serpUrl,
           shimUsed: false,
           fallbackReason: fallbackNote || 'no_serp_match',
-          timingsJson: JSON.stringify({ serpDwellMs: dwellMs, hpFirst: didHome, speed }),
+          recommendedDepthPct: guard.nextScrollDepthPct(),
+          contentCharCount: charCnt,
+          targetLandingDwellMs: OrganicTimingEngine.sampleDwellMs('TARGET_LANDING', { speedMultiplier: speed, contentCharCount: charCnt, previousDurationMs: guard.lastDwellMs }),
+          timingsJson: JSON.stringify({ serpDwellMs: dwellMs, hpFirst: didHome, charCnt, speed }),
         };
       } catch (err) {
         engineFailures[eng] = (engineFailures[eng] || 0) + 1;
@@ -325,7 +418,8 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, 
 
   try {
     await page.goto(socialMeta.home, { waitUntil: 'domcontentloaded', timeout: 18000 }).catch(() => {});
-    homeDwellMs = Math.round((2000 + Math.random() * 4500) * speed);
+    homeDwellMs = OrganicTimingEngine.sampleDwellMs('SOCIAL_FEED', { speedMultiplier: speed, previousDurationMs: guard.lastDwellMs });
+    guard.lastDwellMs = homeDwellMs;
     await sleep(homeDwellMs * 0.45);
     await page.mouse.wheel(0, 160 + Math.round(Math.random() * 200));
     await sleep(homeDwellMs * 0.55);
@@ -334,7 +428,8 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, 
       const pickedOwn = guard.pickFreshUrl(ownUrls);
       logFn(`Social Post dwell -> ${pickedOwn}`);
       await page.goto(pickedOwn, { waitUntil: 'domcontentloaded', timeout: 18000, referer: socialMeta.home }).catch(() => {});
-      postDwellMs = Math.round((2000 + Math.random() * 3000) * speed);
+      postDwellMs = OrganicTimingEngine.sampleDwellMs('SOCIAL_POST', { speedMultiplier: speed, previousDurationMs: guard.lastDwellMs });
+      guard.lastDwellMs = postDwellMs;
       await sleep(postDwellMs * 0.5);
       await page.mouse.wheel(0, 120 + Math.round(Math.random() * 140));
       await sleep(postDwellMs * 0.5);
@@ -346,6 +441,7 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, 
   const finalTarget = appendUtmOrClickId(targetUrl, platformName, Boolean(config.utmTaggingEnabled));
   const didHome = await applyHomepageFirstIfRolled({ page, targetUrl: finalTarget, homepageFirstChancePct: hpFirstPct, speed, referer, logFn });
   await page.goto(finalTarget, { waitUntil: 'domcontentloaded', timeout: 35000, referer: didHome ? (new URL(finalTarget).origin + '/') : referer });
+  const charCnt = await page.evaluate(() => ((document.body && document.body.innerText) || '').length).catch(() => 1800);
   return {
     source: 'SOCIAL',
     engineOrPlatform: platformName,
@@ -354,7 +450,10 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, 
     referer,
     shimUsed,
     fallbackReason: '',
-    timingsJson: JSON.stringify({ homeDwellMs, postDwellMs, hpFirst: didHome, speed }),
+    recommendedDepthPct: guard.nextScrollDepthPct(),
+    contentCharCount: charCnt,
+    targetLandingDwellMs: OrganicTimingEngine.sampleDwellMs('TARGET_LANDING', { speedMultiplier: speed, contentCharCount: charCnt, previousDurationMs: guard.lastDwellMs }),
+    timingsJson: JSON.stringify({ homeDwellMs, postDwellMs, hpFirst: didHome, charCnt, speed }),
   };
 }
 
@@ -364,6 +463,8 @@ module.exports = {
   SOCIAL_URLS,
   DAY_NIGHT_HOURLY_WEIGHTS,
   OrganicNoRepeatGuard,
+  OrganicTimingEngine,
+  OrganicBehaviourDepth,
   chooseOrganicChannel,
   buildSearchKeyword,
   performOrganicEntry,

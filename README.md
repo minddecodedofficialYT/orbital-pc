@@ -1,4 +1,4 @@
-# Orbital PC Studio (v10.0.0)
+# Orbital PC Studio (v1.0.0)
 
 Desktop automation and isolated multi-context browser studio for Windows (`Electron` + `Playwright`).
 
@@ -10,5 +10,5 @@ Desktop automation and isolated multi-context browser studio for Windows (`Elect
 - **Full-Parity Scheduler & Telemetry:** Save any automation configuration as a recurring schedule and inspect run history reports.
 
 ## Windows Setup
-- Double-click **`START_ORBITAL.bat`** to run directly with Node.js, or **`BUILD_EXE.bat`** to compile `dist/Orbital-Setup-10.0.0.exe`.
+- Double-click **`START_ORBITAL.bat`** to run directly with Node.js, or **`BUILD_EXE.bat`** to compile `dist/Orbital-Setup-1.0.0.exe`.
 - GitHub Actions workflow (`.github/workflows/build-win.yml`) automatically tests and builds Windows NSIS + Portable `.exe` artifacts and Releases.

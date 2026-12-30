@@ -1,6 +1,6 @@
 {
   "name": "orbital-pc",
-  "version": "10.0.0",
+  "version": "1.0.0",
   "description": "Orbital Desktop Automation & Isolated Multi-Context Browser Studio for Windows",
   "main": "src/main/main.js",
   "author": "Orbital",

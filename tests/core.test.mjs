@@ -29,8 +29,8 @@ const {
 const { buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl } = require('../src/main/proxyEngine');
 const { buildContextStealthScript } = require('../src/main/fingerprintEngine');
 const { findChromeExeRecursive, detectAvailableBrowser } = require('../src/main/browserFinder');
-const { chooseOrganicChannel, OrganicNoRepeatGuard, DAY_NIGHT_HOURLY_WEIGHTS } = require('../src/main/organicEngine');
-const { AutomationRunner } = require('../src/main/automationRunner');
+const { chooseOrganicChannel, OrganicNoRepeatGuard, OrganicTimingEngine, OrganicBehaviourDepth, DAY_NIGHT_HOURLY_WEIGHTS } = require('../src/main/organicEngine');
+const { AutomationRunner, ConsecutiveFailureTracker, classifyPostLength, rollSessionBudget, pickBackNavigationMode } = require('../src/main/automationRunner');
 
 test('presets count 35 across mobile, tablet, desktop and clampNavigatorDeviceMemoryGb never returns 6 or 16', () => {
   assert.equal(DEVICE_PRESETS.length, 35);
@@ -338,4 +338,50 @@ test('contextual entropy script enforces monotonic perf jitter + strict permissi
   assert.equal(runner.isExitIpActiveInOtherTab(mockSession, '203.0.113.5', 'tab_2'), true);
   assert.equal(runner.isExitIpActiveInOtherTab(mockSession, '203.0.113.5', 'tab_1'), false);
   assert.equal(runner.isExitIpActiveInOtherTab(mockSession, '203.0.113.9', 'tab_2'), false);
+});
+
+test('Environmental Parity v1.0.0: native masking, iframe propagation, FontFaceSet, WebGL ext filter, visualViewport, matchMedia, Battery Proxy', () => {
+  const desktopPreset = DEVICE_PRESETS.find((p) => p.category === 'DESKTOP');
+  const geom = resolveScreenGeometry(desktopPreset, 404);
+  const js = buildContextStealthScript({
+    preset: desktopPreset,
+    geometry: geom,
+    region: { country: 'US', locale: 'en-US', timezone: 'America/New_York' },
+    seed: 404,
+    engineVersion: '134.0.6998.89',
+    verifiedExitIp: '198.51.100.88',
+    isProxyMode: true,
+  });
+  assert.equal(/autopilot|orbital|leakguard/i.test(js), false);
+  assert.ok(js.includes('[native code]'));
+  assert.ok(js.includes('HTMLIFrameElement'));
+  assert.ok(js.includes('applyRealmParity'));
+  assert.ok(js.includes('queryLocalFonts'));
+  assert.ok(js.includes('FontFaceSet'));
+  assert.ok(js.includes('getSupportedExtensions'));
+  assert.ok(js.includes('visualViewport'));
+  assert.ok(js.includes('matchMedia'));
+  assert.ok(js.includes('BatteryManager'));
+  assert.ok(js.includes('getTimezoneOffset'));
+});
+
+test('OrganicTimingEngine lognormal + >=20% gap, unique scroll depth, ConsecutiveFailureTracker, classifyPostLength & back variety', () => {
+  const d1 = OrganicTimingEngine.sampleDwellMs('TARGET_LANDING', { speedMultiplier: 1.0, contentCharCount: 6000, previousDurationMs: 8000 });
+  assert.ok(Math.abs(d1 - 8000) / 8000 >= 0.19);
+  const dMult = OrganicTimingEngine.contentDwellMultiplier(12000);
+  assert.equal(dMult, 2.0);
+
+  const depth1 = OrganicBehaviourDepth.sampleUniqueScrollDepthPct(65);
+  assert.ok(Math.abs(depth1 - 65) >= 10);
+
+  const tracker = new ConsecutiveFailureTracker();
+  assert.equal(tracker.recordOutcome('Navigation timeout HTTP 503'), 1);
+  assert.equal(tracker.recordOutcome('Got HTTP 503 Service Unavailable'), 2);
+  assert.equal(tracker.recordOutcome(null), 0);
+
+  assert.equal(classifyPostLength(500).label, 'small');
+  assert.equal(classifyPostLength(1500).label, 'medium');
+  assert.equal(classifyPostLength(3500).label, 'large');
+  assert.ok(rollSessionBudget(123).targetMs >= 180000);
+  assert.ok(['BROWSER_BACK', 'SWIPE_BACK', 'LINK_AND_RETURN', 'SYSTEM_BACK'].includes(pickBackNavigationMode(42)));
 });

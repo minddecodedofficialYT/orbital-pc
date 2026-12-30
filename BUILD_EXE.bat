@@ -20,5 +20,5 @@ where pnpm >nul 2>nul && (
 )
 
 echo.
-echo Done! Check the "dist\" folder for Orbital-Setup-10.0.0.exe and Orbital-Portable-10.0.0.exe
+echo Done! Check the "dist\" folder for Orbital-Setup-1.0.0.exe and Orbital-Portable-1.0.0.exe
 pause
