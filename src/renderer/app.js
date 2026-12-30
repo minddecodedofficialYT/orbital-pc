@@ -647,7 +647,7 @@
       ? `Browser Ready: ${browser.label}`
       : 'No Chrome/Chromium found';
     $('home-browser-detail').textContent = browser.found
-      ? `Ready: ${browser.label} — isolated Chromium is built-in (no USB, Shizuku, or extra download needed).`
+      ? `Ready: ${browser.label} — built-in isolated Chromium is active.`
       : 'No bundled or system Chromium found. Click "Install Chromium".';
     $('home-engine-ready-badge').classList.toggle('hidden', !browser.found);
     $('btn-install-chromium').classList.toggle('hidden', Boolean(browser.found));

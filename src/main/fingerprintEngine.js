@@ -138,6 +138,21 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
         s = s.replace(/\\btyp\\s+host\\b/g, 'typ srflx');
         return s;
       };
+      var rewriteSdpText = function(sdp) {
+        if (!sdp || typeof sdp !== 'string') return sdp;
+        return sdp.split(/\\r?\\n/).map(function(line) {
+          if (line.indexOf('a=candidate:') === 0) return rewriteCandidateIp(line);
+          return line;
+        }).filter(function(line) { return line !== ''; }).join('\\r\\n');
+      };
+      var wrapIceEv = function(ev) {
+        if (ev && ev.candidate && ev.candidate.candidate) {
+          var nextCand = rewriteCandidateIp(ev.candidate.candidate);
+          if (!nextCand) return null;
+          return { candidate: Object.assign({}, ev.candidate, { candidate: nextCand, address: EXIT_IP }) };
+        }
+        return ev;
+      };
       var patchRtc = function(ctorName) {
         var NativeRtc = window[ctorName];
         if (typeof NativeRtc !== 'function') return;
@@ -154,17 +169,42 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
           pc.addEventListener = function(type, fn, opts) {
             if (type === 'icecandidate' && typeof fn === 'function') {
               return origAddEv(type, function(ev) {
-                if (ev && ev.candidate && ev.candidate.candidate) {
-                  var nextCand = rewriteCandidateIp(ev.candidate.candidate);
-                  if (!nextCand) return;
-                  var wrapped = { candidate: Object.assign({}, ev.candidate, { candidate: nextCand, address: EXIT_IP }) };
-                  return fn.call(this, wrapped);
-                }
-                return fn.call(this, ev);
+                var wrapped = wrapIceEv(ev);
+                if (!wrapped) return;
+                return fn.call(this, wrapped);
               }, opts);
             }
             return origAddEv(type, fn, opts);
           };
+          var userOnIce = null;
+          try {
+            Object.defineProperty(pc, 'onicecandidate', {
+              configurable: true,
+              get: function() { return userOnIce; },
+              set: function(handler) {
+                userOnIce = handler;
+                origAddEv('icecandidate', function(ev) {
+                  if (typeof userOnIce !== 'function') return;
+                  var wrapped = wrapIceEv(ev);
+                  if (!wrapped) return;
+                  return userOnIce.call(pc, wrapped);
+                });
+              }
+            });
+            ['localDescription', 'currentLocalDescription', 'pendingLocalDescription'].forEach(function(prop) {
+              var descProp = Object.getOwnPropertyDescriptor(NativeRtc.prototype, prop);
+              if (descProp && typeof descProp.get === 'function') {
+                Object.defineProperty(pc, prop, {
+                  configurable: true,
+                  get: function() {
+                    var d = descProp.get.call(pc);
+                    if (d && d.sdp) return { type: d.type, sdp: rewriteSdpText(d.sdp) };
+                    return d;
+                  }
+                });
+              }
+            });
+          } catch (e) {}
           return pc;
         }
         GuardedRtc.prototype = NativeRtc.prototype;

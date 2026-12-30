@@ -192,6 +192,8 @@ test('upgraded stealth script includes WebRTC ICE rewrite, DNS prefetch off, Cli
   });
   assert.equal(/autopilot|orbital|leakguard/i.test(js), false);
   assert.ok(js.includes('RTCPeerConnection'));
+  assert.ok(js.includes('onicecandidate'));
+  assert.ok(js.includes('localDescription'));
   assert.ok(js.includes('"198.51.100.77"'));
   assert.ok(js.includes('dns-prefetch-control'));
   assert.ok(js.includes('getClientRects'));

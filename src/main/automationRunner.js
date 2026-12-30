@@ -382,8 +382,9 @@ class AutomationRunner {
               : null;
 
             const runOne = async () => {
-              // Staggered start delay per tab
-              await sleep(idx * 1400 + Math.round(Math.random() * 900));
+              // Mobile-parity stagger so tabs NEVER open all at once in a synchronized burst
+              const staggerMs = idx === 0 ? 0 : idx * 3200 + Math.round(randRange(900, 2600));
+              if (staggerMs > 0) await sleep(staggerMs);
               if (session.stopped) return;
               await this.executeTabLifecycle({
                 session,
@@ -570,6 +571,13 @@ class AutomationRunner {
       const geoJitterLat = ((seed % 200) - 100) * 0.0001;
       const geoJitterLon = (((seed >> 8) % 200) - 100) * 0.0001;
 
+      const isChromeUa = /Chrome\/\d+/i.test(String(preset.userAgent || ''));
+      const chHeaders = isChromeUa ? {
+        'sec-ch-ua': preset.secChUa || `"Google Chrome";v="${preset.effectiveChromeMajor || '131'}", "Chromium";v="${preset.effectiveChromeMajor || '131'}", "Not_A Brand";v="24"`,
+        'sec-ch-ua-mobile': geom.isMobile ? '?1' : '?0',
+        'sec-ch-ua-platform': preset.secChUaPlatform || (geom.isMobile ? '"Android"' : '"Windows"'),
+      } : {};
+
       context = await session.browser.newContext({
         userAgent: preset.userAgent,
         viewport: { width: geom.viewportWidth, height: geom.viewportHeight },
@@ -590,6 +598,7 @@ class AutomationRunner {
         proxy: proxyLaunchConfig,
         extraHTTPHeaders: {
           'Accept-Language': `${region.locale || 'en-US'},${(region.locale || 'en').split('-')[0]};q=0.9`,
+          ...chHeaders,
         },
       });
       session.contexts.add(context);
@@ -880,6 +889,25 @@ class AutomationRunner {
   }
 
   async executeWorkflowSteps({ steps, page, tabEntry, session, tabIndex, linkLabel, seed, geom, speedMult, humanTiming, smartAutoClick, randomizedWaits }) {
+    const tabSpeedMult = speedMult * randRange(0.84, 1.22);
+    const homeUrl = page.url();
+    const homeDomain = normalizeSiteDomain(homeUrl);
+    let postUrl = '';
+    let landingUrl = '';
+
+    const verifyGoBack = async (fallbackTargetUrl) => {
+      const beforeBack = page.url();
+      await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+      await sleep(1600);
+      if (page.url() === beforeBack) {
+        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 12000 }).catch(() => {});
+        await sleep(1200);
+      }
+      if (page.url() === beforeBack && fallbackTargetUrl && fallbackTargetUrl !== beforeBack) {
+        await page.goto(fallbackTargetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+      }
+    };
+
     for (let sIdx = 0; sIdx < steps.length && !session.stopped; sIdx++) {
       const st = steps[sIdx];
       if (randomizedWaits && st.skippable && Math.random() < 0.15) {
@@ -896,7 +924,7 @@ class AutomationRunner {
         const m = low.match(/(\d+)\s*-\s*(\d+)/);
         const lo = m ? Number(m[1]) : 4;
         const hi = m ? Number(m[2]) : 12;
-        const sec = randRange(lo, hi) * speedMult;
+        const sec = randRange(lo, hi) * tabSpeedMult;
         await sleep(sec * 500);
         if (humanTiming) {
           await page.mouse.move(randRange(60, geom.viewportWidth - 60), randRange(120, geom.viewportHeight - 120)).catch(() => {});
@@ -904,39 +932,90 @@ class AutomationRunner {
         await sleep(sec * 500);
       } else if (low.startsWith('wait ')) {
         const m = low.match(/(\d+)/);
-        const sec = (m ? Number(m[1]) : 4) * speedMult;
+        const sec = (m ? Number(m[1]) : 4) * tabSpeedMult;
         await sleep(sec * 1000);
       } else if (low.startsWith('scroll')) {
         const rMatch = low.match(/(\d+)\s*-\s*(\d+)/);
         const sMatch = low.match(/(\d+)/);
         const pct = low.includes('bottom') ? 95 : (rMatch ? Math.round(randRange(Number(rMatch[1]), Number(rMatch[2]))) : (sMatch ? Number(sMatch[1]) : 50));
-        await slowReadScrollToPercent(page, pct, speedMult, () => session.stopped);
+        await slowReadScrollToPercent(page, pct, tabSpeedMult, () => session.stopped);
         session.scrolls += 1;
         this.store.incrementStats({ scrolls: 1 });
       } else if (low.includes('overlay') || low.includes('dismiss banners')) {
         await dismissCommonOverlays(page);
         await sleep(900);
+      } else if (low.includes('redirect recovery')) {
+        const cur = page.url();
+        const curDom = normalizeSiteDomain(cur);
+        const driftedOffSite = homeDomain && curDom && curDom !== homeDomain;
+        const driftedFromPost = postUrl && cur !== postUrl;
+        if (driftedOffSite || driftedFromPost) {
+          const targetBack = postUrl || homeUrl;
+          this.pushSessionLog(session, `Tab ${tabIndex + 1}: redirect recovery back -> ${targetBack}`);
+          await verifyGoBack(targetBack);
+        } else {
+          await sleep(1200 * tabSpeedMult);
+        }
+      } else if (low.includes('video ad')) {
+        for (let t = 0; t < 2 && !session.stopped; t++) {
+          await page.mouse.move(randRange(80, geom.viewportWidth - 80), randRange(140, geom.viewportHeight * 0.6)).catch(() => {});
+          await sleep(randRange(3200, 4400) * tabSpeedMult);
+        }
+        await page.evaluate(() => {
+          const skipRe = /(skip(\s*ad)?|close|dismiss|no thanks)/i;
+          for (const el of document.querySelectorAll('button, [role="button"], a')) {
+            const r = el.getBoundingClientRect();
+            const txt = String(el.innerText || el.getAttribute('aria-label') || '').trim();
+            if (r.width >= 14 && r.height >= 14 && skipRe.test(txt)) {
+              el.click();
+              break;
+            }
+          }
+        }).catch(() => {});
+      } else if (low.includes('landing internal link')) {
+        if (Math.random() < 0.45) {
+          const res = await pickAndClickSameDomainLink(page, seed + sIdx);
+          if (res.clicked) {
+            session.clicks += 1;
+            this.store.incrementStats({ clicks: 1 });
+            await sleep(randRange(8000, 14000) * tabSpeedMult);
+            if (low.includes('back')) await verifyGoBack(landingUrl || postUrl || homeUrl);
+          }
+        }
       } else if (low.includes('open post') || low.includes('internal link') || low.includes('smart auto-click') || low.includes('ad link click')) {
         if (!smartAutoClick && low.includes('smart auto-click')) continue;
-        const res = await pickAndClickSameDomainLink(page, seed + sIdx);
-        if (res.clicked) {
-          session.clicks += 1;
-          this.store.incrementStats({ clicks: 1 });
-          this.pushSessionLog(session, `Tab ${tabIndex + 1}: clicked link -> ${res.href}`);
+        const pctMatch = low.match(/(\d+)\s*%/);
+        const chance = pctMatch ? Number(pctMatch[1]) / 100 : 1.0;
+        if (Math.random() <= chance) {
+          const beforeUrl = page.url();
+          let res = await pickAndClickSameDomainLink(page, seed + sIdx);
+          if (!res.urlChanged && !session.stopped) {
+            res = await pickAndClickSameDomainLink(page, seed + sIdx + 7);
+          }
+          if (res.clicked && res.urlChanged) {
+            session.clicks += 1;
+            this.store.incrementStats({ clicks: 1 });
+            if (low.includes('open post') && !postUrl) postUrl = res.href;
+            if (low.includes('ad link click')) landingUrl = res.href;
+            this.pushSessionLog(session, `Tab ${tabIndex + 1}: verified navigation (${beforeUrl.slice(0, 28)} -> ${res.href})`);
+          }
         }
+      } else if (low.includes('go back to landing')) {
+        await verifyGoBack(landingUrl || postUrl || homeUrl);
       } else if (low.startsWith('go back')) {
-        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-        await sleep(1200);
+        await verifyGoBack(postUrl || homeUrl);
       } else if (low.includes('landing activity')) {
-        await slowReadScrollToPercent(page, 35, speedMult, () => session.stopped);
-        await sleep(randRange(4000, 8000) * speedMult);
-        await slowReadScrollToPercent(page, 68, speedMult, () => session.stopped);
+        await slowReadScrollToPercent(page, 35, tabSpeedMult, () => session.stopped);
+        await sleep(randRange(4000, 8000) * tabSpeedMult);
+        await slowReadScrollToPercent(page, 68, tabSpeedMult, () => session.stopped);
         session.scrolls += 2;
         this.store.incrementStats({ scrolls: 2 });
       } else if (low.includes('pause scroll')) {
-        await sleep(randRange(2000, 4000) * speedMult);
+        const rePct = Math.round(randRange(18, 45));
+        await slowReadScrollToPercent(page, rePct, tabSpeedMult, () => session.stopped);
+        await sleep(randRange(2000, 4000) * tabSpeedMult);
       } else {
-        await sleep(1800 * speedMult);
+        await sleep(1800 * tabSpeedMult);
       }
     }
   }
