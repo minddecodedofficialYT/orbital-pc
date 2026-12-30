@@ -89,183 +89,182 @@
         </div>
       </section>
 
-      <!-- NEW AUTOMATION -->
+      <!-- NEW AUTOMATION (SINGLE VERTICAL MOBILE-STYLE FLOW) -->
       <section id="tab-automation" class="tab-panel">
-        <div class="page-head">
-          <div>
-            <div class="kicker">WORKFLOW &amp; ROUTING (ANDROID PARITY + PC ENGINE)</div>
-            <h1>New Automation</h1>
+        <div class="single-flow-col">
+          <div class="page-head" style="margin-bottom:4px;">
+            <div>
+              <div class="kicker">WORKFLOW &amp; ROUTING (MOBILE FLOW PARITY)</div>
+              <h1>New Automation</h1>
+            </div>
+            <div class="row-gap">
+              <button id="btn-auto-to-schedule" class="btn-soft">Save as Schedule</button>
+              <button id="btn-start-automation" class="btn-gradient">Start Automation</button>
+            </div>
           </div>
-          <div class="row-gap">
-            <button id="btn-auto-to-schedule" class="btn-soft">Save as Schedule</button>
-            <button id="btn-start-automation" class="btn-gradient">Start Automation</button>
-          </div>
-        </div>
 
-        <div class="two-col">
-          <div class="col-stack">
-            <!-- 1. MULTI-LINK + BULK LINKS + PER-LINK WORKFLOW -->
-            <div class="card">
-              <div class="card-head-row">
-                <div>
-                  <h3>Target URLs (<span id="auto-links-count">1</span>)</h3>
-                  <p class="muted">Add multiple links with per-link workflow, or import many at once via Bulk Links (.txt / paste).</p>
-                </div>
+          <!-- 1. TARGET URLS (MULTI-LINK + BULK LINKS + PER-LINK WORKFLOW) -->
+          <div class="card">
+            <div class="card-head-row">
+              <div>
+                <h3>Target URLs (<span id="auto-links-count">1</span>)</h3>
+                <p class="muted">Add multiple links with per-link workflow, or import many at once via Bulk Links (.txt / paste).</p>
+              </div>
+              <div class="row-gap">
+                <button id="btn-auto-bulk-links" class="btn-soft">Bulk Add Links (.txt)</button>
+                <button id="btn-auto-add-link" class="btn-soft">+ Add Link</button>
+              </div>
+            </div>
+            <div id="auto-links-list" class="col-stack small-mt"></div>
+          </div>
+
+          <!-- 2. COMMUNITY BUTTONS DIRECTLY ABOVE MODE -->
+          <div class="community-row">
+            <button id="btn-join-telegram" class="comm-btn tg">Join Telegram (@orbitaloofficial)</button>
+            <button id="btn-join-whatsapp" class="comm-btn wa">Join WhatsApp Community</button>
+          </div>
+
+          <!-- 3. SIX AUTOMATION MODES + AUTO AGENT FLOW -->
+          <div class="card">
+            <div class="card-head-row">
+              <h3>Automation Mode (6 Modes)</h3>
+              <span id="auto-mode-caption" class="badge">Workflow</span>
+            </div>
+            <div id="auto-mode-grid" class="mode-grid small-mt"></div>
+
+            <div id="auto-workflow-panel" class="small-mt">
+              <div class="divider"></div>
+              <div class="card-head-row small-mt">
+                <strong>Auto Agent Flow (10 Presets + My Workflows)</strong>
                 <div class="row-gap">
-                  <button id="btn-auto-bulk-links" class="btn-soft">Bulk Add Links (.txt)</button>
-                  <button id="btn-auto-add-link" class="btn-soft">+ Add Link</button>
+                  <button id="btn-new-custom-wf" class="btn-soft sm">+ Create Custom Workflow</button>
+                  <button id="btn-customize-steps" class="btn-soft sm">Customize Steps (<span id="steps-count">0</span>)</button>
                 </div>
               </div>
-              <div id="auto-links-list" class="col-stack small-mt"></div>
+              <div id="auto-preset-cards" class="preset-strip small-mt"></div>
+              <div id="auto-preset-summary" class="muted small-mt"></div>
+              <div id="my-workflows-wrap" class="small-mt"></div>
             </div>
 
-            <!-- COMMUNITY BUTTONS ABOVE MODE -->
-            <div class="community-row">
-              <button id="btn-join-telegram" class="comm-btn tg">Join Telegram (@orbitaloofficial)</button>
-              <button id="btn-join-whatsapp" class="comm-btn wa">Join WhatsApp Community</button>
-            </div>
-
-            <!-- 2. SIX AUTOMATION MODES + AUTO AGENT FLOW -->
-            <div class="card">
-              <div class="card-head-row">
-                <h3>Automation Mode (6 Modes)</h3>
-                <span id="auto-mode-caption" class="badge">Workflow</span>
-              </div>
-              <div id="auto-mode-grid" class="mode-grid small-mt"></div>
-
-              <div id="auto-workflow-panel" class="small-mt">
-                <div class="divider"></div>
-                <div class="card-head-row small-mt">
-                  <strong>Auto Agent Flow (10 Presets + My Workflows)</strong>
-                  <div class="row-gap">
-                    <button id="btn-new-custom-wf" class="btn-soft sm">+ Create Custom Workflow</button>
-                    <button id="btn-customize-steps" class="btn-soft sm">Customize Steps (<span id="steps-count">0</span>)</button>
-                  </div>
-                </div>
-                <div id="auto-preset-cards" class="preset-strip small-mt"></div>
-                <div id="auto-preset-summary" class="muted small-mt"></div>
-                <div id="my-workflows-wrap" class="small-mt"></div>
-              </div>
-
-              <div id="auto-custom-js-wrap" class="hidden small-mt">
-                <div class="divider"></div>
-                <label class="small-mt">Custom JavaScript (runs inside each isolated tab)
-                  <textarea id="auto-custom-js" rows="4" placeholder="window.scrollTo(0, 400);"></textarea>
-                </label>
-              </div>
-            </div>
-
-            <!-- 3. ORGANIC TRAFFIC SOURCE -->
-            <div class="card">
-              <div class="card-head-row">
-                <div>
-                  <h3>Organic Traffic Source</h3>
-                  <p class="muted" id="organic-summary-text">Disabled (opens target directly)</p>
-                </div>
-                <div class="row-gap">
-                  <button id="btn-open-organic-settings" class="btn-soft">⚙ Organic Settings</button>
-                  <label class="switch-label"><input id="org-enabled" type="checkbox" /> Enable</label>
-                </div>
-              </div>
-              <div id="org-source-chips" class="chip-grid small-mt"></div>
-              <div id="org-pills-row" class="row-gap small-mt"></div>
+            <div id="auto-custom-js-wrap" class="hidden small-mt">
+              <div class="divider"></div>
+              <label class="small-mt">Custom JavaScript (runs inside each isolated tab)
+                <textarea id="auto-custom-js" rows="4" placeholder="window.scrollTo(0, 400);"></textarea>
+              </label>
             </div>
           </div>
 
-          <div class="col-stack">
-            <!-- 4. TABS, AUTO MODE & RUN WINDOW -->
-            <div class="card">
-              <div class="card-head-row">
-                <h3>Tabs, Auto Mode &amp; Run Window</h3>
-                <label class="switch-label"><input id="auto-loop-mode" type="checkbox" /> Auto Mode</label>
+          <!-- 4. ORGANIC TRAFFIC SOURCE -->
+          <div class="card">
+            <div class="card-head-row">
+              <div>
+                <h3>Organic Traffic Source</h3>
+                <p class="muted" id="organic-summary-text">Disabled (opens target directly)</p>
               </div>
+              <div class="row-gap">
+                <button id="btn-open-organic-settings" class="btn-soft">⚙ Organic Settings</button>
+                <label class="switch-label"><input id="org-enabled" type="checkbox" /> Enable</label>
+              </div>
+            </div>
+            <div id="org-source-chips" class="chip-grid small-mt"></div>
+            <div id="org-pills-row" class="row-gap small-mt"></div>
+          </div>
 
-              <div id="fixed-tabs-wrap" class="form-row small-mt">
-                <label>Parallel Tabs (1–20)
-                  <input id="auto-tabs" type="number" min="1" max="20" value="3" />
-                </label>
-                <label>Device Profile Mix
-                  <select id="auto-device-mix">
-                    <option value="MIXED">Mixed (Mobile + Desktop)</option>
-                    <option value="MOBILE">Mobile Android Only</option>
-                    <option value="DESKTOP">Desktop (Windows + macOS)</option>
-                    <option value="TABLET">Tablet Android</option>
+          <!-- 5. NETWORK ROUTING -->
+          <div class="card">
+            <div class="card-head-row">
+              <h3>Network Routing</h3>
+              <div class="seg-group">
+                <button class="seg-btn active" data-routing="AUTO">Auto Pool</button>
+                <button class="seg-btn" data-routing="DIRECT">Direct IP</button>
+              </div>
+            </div>
+            <div id="routing-pool-controls" class="small-mt">
+              <div class="chip-grid" id="routing-section-toggles">
+                <label class="tick-chip"><input type="checkbox" id="pool-rotating" checked /> My Rotating (<span id="cnt-rot">0</span>)</label>
+                <label class="tick-chip"><input type="checkbox" id="pool-fixed" checked /> My Fixed / Sticky (<span id="cnt-fix">0</span>)</label>
+                <label class="tick-chip"><input type="checkbox" id="pool-free" /> Free Proxy (<span id="cnt-free">0</span>)</label>
+              </div>
+              <div id="other-folders-ticks" class="chip-grid small-mt"></div>
+              <div class="muted small-mt" id="routing-status-line">Fixed ready: 0 · Rotating: 0 · 24h per-website IP cooldown active</div>
+              <div class="row-gap small-mt">
+                <button id="btn-auto-open-add-proxy" class="btn-soft">+ Add Proxy</button>
+                <button id="btn-auto-open-bulk-proxy" class="btn-soft">Bulk Add</button>
+                <button id="btn-clear-single-proxy" class="btn-soft hidden">Use Auto Pool</button>
+              </div>
+              <div id="single-proxy-banner" class="banner-info hidden small-mt"></div>
+            </div>
+          </div>
+
+          <!-- 6. TABS, AUTO MODE & RUN WINDOW -->
+          <div class="card">
+            <div class="card-head-row">
+              <h3>Tabs, Auto Mode &amp; Run Window</h3>
+              <label class="switch-label"><input id="auto-loop-mode" type="checkbox" /> Auto Mode</label>
+            </div>
+
+            <div id="fixed-tabs-wrap" class="form-row small-mt">
+              <label>Parallel Tabs (1–20)
+                <input id="auto-tabs" type="number" min="1" max="20" value="3" />
+              </label>
+              <label>Device Profile Mix
+                <select id="auto-device-mix">
+                  <option value="MIXED">Mixed (Mobile + Desktop)</option>
+                  <option value="MOBILE">Mobile Android Only</option>
+                  <option value="DESKTOP">Desktop (Windows + macOS)</option>
+                  <option value="TABLET">Tablet Android</option>
+                </select>
+              </label>
+            </div>
+
+            <div id="auto-mode-details" class="hidden small-mt">
+              <div class="form-row">
+                <label>TabMin (1–20) <input id="auto-tab-min" type="number" min="1" max="20" value="2" /></label>
+                <label>TabMax (1–20) <input id="auto-tab-max" type="number" min="1" max="20" value="6" /></label>
+                <label>GapMin (min) <input id="auto-gap-min" type="number" min="1" max="240" value="2" /></label>
+                <label>GapMax (min) <input id="auto-gap-max" type="number" min="1" max="240" value="6" /></label>
+                <label>Max Cycles <input id="auto-cycles" type="number" min="1" max="500" value="5" /></label>
+                <label>Run Window
+                  <select id="auto-run-window">
+                    <option value="NONE">No Limit (Until Stop)</option>
+                    <option value="DURATION">Duration Limit (min)</option>
+                    <option value="TIME_WINDOW">Time Window (HH:MM)</option>
                   </select>
                 </label>
               </div>
-
-              <div id="auto-mode-details" class="hidden small-mt">
-                <div class="form-row">
-                  <label>TabMin (1–20) <input id="auto-tab-min" type="number" min="1" max="20" value="2" /></label>
-                  <label>TabMax (1–20) <input id="auto-tab-max" type="number" min="1" max="20" value="6" /></label>
-                  <label>GapMin (min) <input id="auto-gap-min" type="number" min="1" max="240" value="2" /></label>
-                  <label>GapMax (min) <input id="auto-gap-max" type="number" min="1" max="240" value="6" /></label>
-                  <label>Max Cycles <input id="auto-cycles" type="number" min="1" max="500" value="5" /></label>
-                  <label>Run Window
-                    <select id="auto-run-window">
-                      <option value="NONE">No Limit (Until Stop)</option>
-                      <option value="DURATION">Duration Limit (min)</option>
-                      <option value="TIME_WINDOW">Time Window (HH:MM)</option>
-                    </select>
-                  </label>
-                </div>
-                <div id="auto-duration-wrap" class="hidden small-mt">
-                  <label>Duration Minutes (30 = 30m, 60 = 1h, 240 = 4h, 1440 = 24h)
-                    <input id="auto-duration-mins" type="number" min="5" max="1440" value="60" />
-                  </label>
-                </div>
-                <div id="auto-timewindow-wrap" class="form-row hidden small-mt">
-                  <label>Start Time (HH:MM) <input id="auto-win-start" type="text" value="10:00" /></label>
-                  <label>End Time (HH:MM) <input id="auto-win-end" type="text" value="14:00" /></label>
-                </div>
-                <label class="check-row small-mt"><input id="auto-restart-cycle" type="checkbox" checked /> Auto Restart Cycle (Deep Clean &amp; fresh IP per cycle)</label>
+              <div id="auto-duration-wrap" class="hidden small-mt">
+                <label>Duration Minutes (30 = 30m, 60 = 1h, 240 = 4h, 1440 = 24h)
+                  <input id="auto-duration-mins" type="number" min="5" max="1440" value="60" />
+                </label>
               </div>
-              <label class="check-row small-mt"><input id="auto-visible-browser" type="checkbox" checked /> Show Live Browser Windows</label>
+              <div id="auto-timewindow-wrap" class="form-row hidden small-mt">
+                <label>Start Time (HH:MM) <input id="auto-win-start" type="text" value="10:00" /></label>
+                <label>End Time (HH:MM) <input id="auto-win-end" type="text" value="14:00" /></label>
+              </div>
+              <label class="check-row small-mt"><input id="auto-restart-cycle" type="checkbox" checked /> Auto Restart Cycle (Deep Clean &amp; fresh IP per cycle)</label>
             </div>
+            <label class="check-row small-mt"><input id="auto-visible-browser" type="checkbox" checked /> Show Live Browser Windows</label>
+          </div>
 
-            <!-- 5. TIMING & BEHAVIOR TOGGLES -->
-            <div class="card">
-              <h3>Timing Ranges &amp; Human Behavior</h3>
-              <div class="form-row">
-                <label>Refresh Min (sec) <input id="auto-refresh-min" type="number" min="5" max="600" value="25" /></label>
-                <label>Refresh Max (sec) <input id="auto-refresh-max" type="number" min="5" max="600" value="60" /></label>
-                <label>Scroll Min (sec) <input id="auto-scroll-min" type="number" min="2" max="120" value="4" /></label>
-                <label>Scroll Max (sec) <input id="auto-scroll-max" type="number" min="2" max="120" value="10" /></label>
-              </div>
-              <div class="chip-grid small-mt">
-                <label class="tick-chip"><input id="auto-smart-click" type="checkbox" checked /> Smart Auto-Click</label>
-                <label class="tick-chip"><input id="auto-human-timing" type="checkbox" checked /> Human Timing Trails</label>
-                <label class="tick-chip"><input id="auto-rand-waits" type="checkbox" checked /> Randomized Waits (15% skip)</label>
-                <label class="tick-chip"><input id="auto-low-mem" type="checkbox" checked /> RAM Pause Guard</label>
-              </div>
+          <!-- 7. TIMING RANGES & HUMAN BEHAVIOR TOGGLES -->
+          <div class="card">
+            <h3>Timing Ranges &amp; Human Behavior</h3>
+            <div class="form-row">
+              <label>Refresh Min (sec) <input id="auto-refresh-min" type="number" min="5" max="600" value="25" /></label>
+              <label>Refresh Max (sec) <input id="auto-refresh-max" type="number" min="5" max="600" value="60" /></label>
+              <label>Scroll Min (sec) <input id="auto-scroll-min" type="number" min="2" max="120" value="4" /></label>
+              <label>Scroll Max (sec) <input id="auto-scroll-max" type="number" min="2" max="120" value="10" /></label>
             </div>
-
-            <!-- 6. NETWORK ROUTING -->
-            <div class="card">
-              <div class="card-head-row">
-                <h3>Network Routing</h3>
-                <div class="seg-group">
-                  <button class="seg-btn active" data-routing="AUTO">Auto Pool</button>
-                  <button class="seg-btn" data-routing="DIRECT">Direct IP</button>
-                </div>
-              </div>
-              <div id="routing-pool-controls" class="small-mt">
-                <div class="chip-grid" id="routing-section-toggles">
-                  <label class="tick-chip"><input type="checkbox" id="pool-rotating" checked /> My Rotating (<span id="cnt-rot">0</span>)</label>
-                  <label class="tick-chip"><input type="checkbox" id="pool-fixed" checked /> My Fixed / Sticky (<span id="cnt-fix">0</span>)</label>
-                  <label class="tick-chip"><input type="checkbox" id="pool-free" /> Free Proxy (<span id="cnt-free">0</span>)</label>
-                </div>
-                <div id="other-folders-ticks" class="chip-grid small-mt"></div>
-                <div class="muted small-mt" id="routing-status-line">Fixed ready: 0 · Rotating: 0 · 24h per-website IP cooldown active</div>
-                <div class="row-gap small-mt">
-                  <button id="btn-auto-open-add-proxy" class="btn-soft">+ Add Proxy</button>
-                  <button id="btn-auto-open-bulk-proxy" class="btn-soft">Bulk Add</button>
-                  <button id="btn-clear-single-proxy" class="btn-soft hidden">Use Auto Pool</button>
-                </div>
-                <div id="single-proxy-banner" class="banner-info hidden small-mt"></div>
-              </div>
+            <div class="chip-grid small-mt">
+              <label class="tick-chip"><input id="auto-smart-click" type="checkbox" checked /> Smart Auto-Click</label>
+              <label class="tick-chip"><input id="auto-human-timing" type="checkbox" checked /> Human Timing Trails</label>
+              <label class="tick-chip"><input id="auto-rand-waits" type="checkbox" checked /> Randomized Waits (15% skip)</label>
+              <label class="tick-chip"><input id="auto-low-mem" type="checkbox" checked /> RAM Pause Guard</label>
             </div>
           </div>
+
+          <!-- 8. FULL-WIDTH BOTTOM START BUTTON (ANDROID STYLE) -->
+          <button id="btn-start-automation-bottom" class="btn-gradient btn-start-bottom">Start Automation</button>
         </div>
       </section>
 

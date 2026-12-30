@@ -78,6 +78,9 @@ body { margin: 0; color: var(--text); background: var(--bg); min-height: 100vh; 
 
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
 @media (max-width: 1060px) { .two-col { grid-template-columns: 1fr; } }
+.single-flow-col { max-width: 820px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.single-flow-col .card { margin-bottom: 0; }
+.btn-start-bottom { width: 100%; padding: 14px 20px; font-size: 14.5px; border-radius: 18px; box-shadow: 0 8px 22px rgba(217, 54, 144, 0.25); }
 .col-stack { display: flex; flex-direction: column; gap: 12px; }
 .row-gap { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .small-mt { margin-top: 9px; }

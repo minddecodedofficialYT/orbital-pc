@@ -1306,7 +1306,7 @@
   };
 
   // Start Automation & Save Schedule
-  $('btn-start-automation').onclick = async () => {
+  async function triggerStartAutomation() {
     try {
       const spec = buildCurrentAutomationSpec();
       await api.updateOrganicConfig(spec.organic);
@@ -1314,7 +1314,9 @@
       switchTab('sessions');
       showToast('Automation started!');
     } catch (e) { showToast(e.message || 'Failed to start automation'); }
-  };
+  }
+  $('btn-start-automation').onclick = triggerStartAutomation;
+  $('btn-start-automation-bottom').onclick = triggerStartAutomation;
   $('btn-auto-to-schedule').onclick = () => openScheduleEditor(null, buildCurrentAutomationSpec());
   $('btn-save-schedule-from-auto').onclick = () => openScheduleEditor(null, buildCurrentAutomationSpec());
   $('btn-open-add-schedule').onclick = () => openScheduleEditor(null, null);
