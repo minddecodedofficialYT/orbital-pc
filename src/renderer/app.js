@@ -10,6 +10,9 @@
   let activeFreeFilter = 'ACTIVE';
   let selectedSingleProxyId = null;
   let routingMode = 'AUTO'; // AUTO | DIRECT
+  let selectedFreeCountries = new Set();
+  let schSelectedFreeCountries = new Set();
+  const FREE_COUNTRY_DEFAULTS = ['US', 'GB', 'CA', 'AU', 'DE', 'FR', 'NL', 'SG', 'IN', 'JP'];
 
   // Automation state (Android parity)
   const AUTOMATION_MODES = [
@@ -510,6 +513,7 @@
         allowMyRotating: $('pool-rotating').checked,
         allowMyFixed: $('pool-fixed').checked,
         allowFree: $('pool-free').checked,
+        allowedFreeCountries: Array.from(selectedFreeCountries),
         allowedOtherFolders,
       },
     };
@@ -573,6 +577,8 @@
     $('sch-pool-rot').checked = r.allowMyRotating !== false;
     $('sch-pool-fix').checked = r.allowMyFixed !== false;
     $('sch-pool-free').checked = Boolean(r.allowFree);
+    schSelectedFreeCountries = new Set(Array.isArray(r.allowedFreeCountries) ? r.allowedFreeCountries.map((c) => String(c).toUpperCase()) : []);
+    renderFreeCountryChips('sch-free-countries-wrap', schSelectedFreeCountries, Boolean(r.allowFree));
     const allowedSet = new Set(r.allowedOtherFolders || []);
     $('sch-other-folders-ticks').innerHTML = (appData.state.otherIpFolders || []).map((f) => `
       <label class="tick-chip"><input type="checkbox" class="sch-other-tick" value="${escapeHtml(f)}" ${allowedSet.has(f) ? 'checked' : ''} /> ${escapeHtml(f)}</label>
@@ -593,6 +599,36 @@
     $('sch-auto-mode-box').classList.toggle('hidden', !$('sch-auto-mode').checked);
     $('sch-pool-ticks').classList.toggle('hidden', $('sch-routing-mode').value === 'DIRECT');
     $('sch-other-folders-ticks').classList.toggle('hidden', $('sch-routing-mode').value === 'DIRECT');
+    const schShowCountries = $('sch-routing-mode').value !== 'DIRECT' && $('sch-pool-free').checked;
+    $('sch-free-countries-wrap').classList.toggle('hidden', !schShowCountries);
+  }
+
+  function renderFreeCountryChips(wrapId, selectedSet, isVisible) {
+    const wrap = $(wrapId);
+    if (!wrap) return;
+    wrap.classList.toggle('hidden', !isVisible);
+    const proxies = (appData && appData.state && appData.state.proxies) || [];
+    const dynamicCountries = proxies
+      .filter((p) => p.section === 'FREE' && (p.country || p.countryCode) && String(p.country || p.countryCode).trim().length >= 2)
+      .map((p) => String(p.country || p.countryCode).trim().toUpperCase());
+    const allCountries = Array.from(new Set([...FREE_COUNTRY_DEFAULTS, ...dynamicCountries, ...selectedSet]));
+    const allActive = selectedSet.size === 0;
+    wrap.innerHTML = `<span class="muted" style="font-size:11px;align-self:center;margin-right:4px;">Free Countries:</span>` +
+      `<button type="button" class="sel-chip ${allActive ? 'active' : ''}" data-free-country="ALL">All</button>` +
+      allCountries.map((cc) => `<button type="button" class="sel-chip ${selectedSet.has(cc) ? 'active' : ''}" data-free-country="${escapeHtml(cc)}">${escapeHtml(cc)}</button>`).join('');
+    wrap.querySelectorAll('[data-free-country]').forEach((btn) => {
+      btn.onclick = () => {
+        const cc = btn.dataset.freeCountry;
+        if (cc === 'ALL') {
+          selectedSet.clear();
+        } else if (selectedSet.has(cc)) {
+          selectedSet.delete(cc);
+        } else {
+          selectedSet.add(cc);
+        }
+        renderFreeCountryChips(wrapId, selectedSet, isVisible);
+      };
+    });
   }
 
   function renderScheduleRepeatChips() {
@@ -678,6 +714,7 @@
       const cnt = proxies.filter((p) => p.section === 'OTHER_IP' && (p.folderName || 'Other IP') === folder && p.enabled).length;
       return `<label class="tick-chip"><input type="checkbox" class="other-folder-tick" value="${escapeHtml(folder)}" ${prevChecked.has(folder) ? 'checked' : ''} /> ${escapeHtml(folder)} (${cnt})</label>`;
     }).join('');
+    renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, routingMode !== 'DIRECT' && $('pool-free').checked);
 
     const single = selectedSingleProxyId ? proxies.find((p) => p.id === selectedSingleProxyId) : null;
     if (single) {
@@ -1459,8 +1496,15 @@
       routingMode = b.dataset.routing;
       document.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('active', x === b));
       $('routing-pool-controls').classList.toggle('hidden', routingMode === 'DIRECT');
+      renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, routingMode !== 'DIRECT' && $('pool-free').checked);
     };
   });
+  $('pool-free').onchange = () => {
+    renderFreeCountryChips('routing-free-countries-wrap', selectedFreeCountries, routingMode !== 'DIRECT' && $('pool-free').checked);
+  };
+  $('sch-pool-free').onchange = () => {
+    renderFreeCountryChips('sch-free-countries-wrap', schSelectedFreeCountries, $('sch-routing-mode').value !== 'DIRECT' && $('sch-pool-free').checked);
+  };
   document.querySelectorAll('[data-my-filter]').forEach((b) => {
     b.onclick = () => {
       activeMyFilter = b.dataset.myFilter;
@@ -1621,6 +1665,7 @@
           allowMyRotating: $('sch-pool-rot').checked,
           allowMyFixed: $('sch-pool-fix').checked,
           allowFree: $('sch-pool-free').checked,
+          allowedFreeCountries: Array.from(schSelectedFreeCountries),
           allowedOtherFolders,
         },
       },

@@ -316,7 +316,12 @@ function buildMixedPoolCandidates(allProxies, routingConfig, targetSiteUrl, stor
     allowMyFixed = true,
     allowFree = false,
     allowedOtherFolders = [],
+    allowedFreeCountries = [],
   } = routingConfig || {};
+
+  const freeCountrySet = Array.isArray(allowedFreeCountries) && allowedFreeCountries.length
+    ? new Set(allowedFreeCountries.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean))
+    : null;
 
   if (mode === 'DIRECT') return { mode: 'DIRECT', ordered: [], allExhausted: false };
 
@@ -339,6 +344,7 @@ function buildMixedPoolCandidates(allProxies, routingConfig, targetSiteUrl, stor
     if (p.section === 'MY_ROTATING' && !allowMyRotating) continue;
     if (p.section === 'MY_FIXED' && !allowMyFixed) continue;
     if (p.section === 'FREE' && (!allowFree || p.lastTestStatus === 'BLACKLISTED')) continue;
+    if (p.section === 'FREE' && freeCountrySet && !freeCountrySet.has(String(p.country || p.countryCode || '').trim().toUpperCase())) continue;
     if (p.section === 'OTHER_IP' && !allowedOtherFolders.includes(p.folderName || 'Other IP')) continue;
     if (p.section === 'FREE' && p.lastTestStatus !== 'REACHABLE' && p.lastTestStatus !== 'UNTESTED') continue;
     if (store.isProxyRestingForSite(p.id, targetSiteUrl, now)) continue;
@@ -380,12 +386,62 @@ function buildMixedPoolCandidates(allProxies, routingConfig, targetSiteUrl, stor
   };
 }
 
+async function checkCandidatesWithRetry(candidates, { maxRounds = 3, onProgress = () => {}, isStopped = () => false } = {}) {
+  const seenIds = new Set();
+  const unique = [];
+  for (const c of candidates || []) {
+    if (c && c.id && !seenIds.has(c.id)) {
+      seenIds.add(c.id);
+      unique.push(c);
+    }
+  }
+  if (!unique.length) return { working: [], failedLabels: [] };
+
+  const workingMap = new Map();
+  let pending = unique.slice(0, 12); // Cap pre-start check cleanly to avoid long delays on huge lists
+  const lastFailReason = new Map();
+
+  for (let round = 1; round <= maxRounds && pending.length > 0 && !isStopped(); round++) {
+    onProgress(`Checking ${pending.length} proxy profile(s) before start (round ${round}/${maxRounds})...`);
+    const nextRetry = [];
+    const batchSize = 4;
+    for (let i = 0; i < pending.length && !isStopped(); i += batchSize) {
+      const slice = pending.slice(i, i + batchSize);
+      await Promise.all(slice.map(async (cand) => {
+        const salt = `pre_${round}_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6)}`;
+        const res = await testProxyProfile(cand, salt);
+        if (res && res.status === 'REACHABLE') {
+          workingMap.set(cand.id, cand);
+        } else {
+          const reason = (res && (res.status || res.message)) || 'TIMEOUT';
+          lastFailReason.set(cand.id, `${cand.profileName || cand.host} (${reason})`);
+          if (cand.section === 'MY_ROTATING' || String(reason).includes('TIMEOUT')) {
+            nextRetry.push(cand);
+          }
+        }
+      }));
+    }
+    pending = nextRetry;
+    if (pending.length > 0 && round < maxRounds && !isStopped()) {
+      await new Promise((r) => setTimeout(r, 1300));
+    }
+  }
+
+  const working = unique.filter((c) => workingMap.has(c.id));
+  const failedLabels = unique
+    .filter((c) => !workingMap.has(c.id))
+    .map((c) => lastFailReason.get(c.id) || c.profileName || c.host);
+
+  return { working, failedLabels };
+}
+
 module.exports = {
   SERVER_FREE_PROXY_URL,
   buildRotatingUsername,
   buildEffectiveProxyCredentials,
   testProxyProfile,
   verifyExitIpAndRegion,
+  checkCandidatesWithRetry,
   isBlockedExfiltrationUrl,
   fetchServerFreeProxies,
   buildMixedPoolCandidates,

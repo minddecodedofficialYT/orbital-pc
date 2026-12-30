@@ -34,6 +34,73 @@ const DAY_NIGHT_HOURLY_WEIGHTS = [
 
 const BOT_BLOCK_TERMS = ['verify you are human', 'unusual traffic', 'are you a robot', 'captcha', 'bot, please verify', 'enable javascript and cookies to continue'];
 
+/**
+ * Mirrors Android OrganicNoRepeatGuard:
+ * 1) Never repeats the same keyword consecutively when >=2 keywords exist.
+ * 2) Never uses the same search engine or social platform 3x in a row.
+ * 3) Avoids revisiting the same landing URL within 30 minutes when alternatives exist.
+ */
+class OrganicNoRepeatGuard {
+  constructor() {
+    this.lastKeyword = '';
+    this.recentEngines = [];
+    this.recentSocials = [];
+    this.landingVisitedAtMs = new Map();
+  }
+
+  pickKeyword(keywords, fallbackTopic) {
+    const clean = Array.from(new Set((Array.isArray(keywords) ? keywords : []).map((k) => String(k).trim()).filter(Boolean)));
+    if (!clean.length) return fallbackTopic || 'latest updates';
+    const pool = (clean.length > 1 && this.lastKeyword)
+      ? clean.filter((k) => k.toLowerCase() !== this.lastKeyword.toLowerCase())
+      : clean;
+    const effective = pool.length ? pool : clean;
+    const chosen = effective[Math.floor(Math.random() * effective.length)];
+    this.lastKeyword = chosen;
+    return chosen;
+  }
+
+  orderEnginesWithout3xRepeat(engines) {
+    const clean = (engines || []).filter(Boolean);
+    if (clean.length <= 1) return clean;
+    const lastTwoSame = this.recentEngines.length >= 2 &&
+      this.recentEngines[this.recentEngines.length - 1] === this.recentEngines[this.recentEngines.length - 2];
+    const avoid = lastTwoSame ? this.recentEngines[this.recentEngines.length - 1] : null;
+    const preferred = avoid ? clean.filter((e) => e !== avoid) : clean;
+    const rest = avoid ? clean.filter((e) => e === avoid) : [];
+    const ordered = [...preferred, ...rest];
+    if (ordered.length) {
+      this.recentEngines.push(ordered[0]);
+      if (this.recentEngines.length > 4) this.recentEngines.shift();
+    }
+    return ordered;
+  }
+
+  pickSocialPlatform(socials) {
+    const clean = (socials || []).filter(Boolean);
+    if (!clean.length) return 'Facebook';
+    const lastTwoSame = this.recentSocials.length >= 2 &&
+      this.recentSocials[this.recentSocials.length - 1] === this.recentSocials[this.recentSocials.length - 2];
+    const avoid = lastTwoSame ? this.recentSocials[this.recentSocials.length - 1] : null;
+    const pool = (avoid && clean.length > 1) ? clean.filter((s) => s !== avoid) : clean;
+    const picked = pool[Math.floor(Math.random() * pool.length)] || clean[0];
+    this.recentSocials.push(picked);
+    if (this.recentSocials.length > 4) this.recentSocials.shift();
+    return picked;
+  }
+
+  pickFreshUrl(urls, now = Date.now()) {
+    const list = (urls || []).filter(Boolean);
+    if (!list.length) return '';
+    const cutoff = now - 30 * 60 * 1000;
+    const fresh = list.filter((u) => (this.landingVisitedAtMs.get(u) || 0) < cutoff);
+    const pool = fresh.length ? fresh : list;
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    this.landingVisitedAtMs.set(chosen, now);
+    return chosen;
+  }
+}
+
 function chooseOrganicChannel(config, rng = Math.random) {
   if (!config || !config.enabled) return 'NONE';
   if (config.sourceMode === 'SEARCH') return 'SEARCH';
@@ -105,7 +172,8 @@ async function applyHomepageFirstIfRolled({ page, targetUrl, homepageFirstChance
 /**
  * Runs Organic Entry BEFORE opening targetUrl. Never opens targetUrl before SERP/Social dwell completes.
  */
-async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped }) {
+async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped, noRepeatGuard = null }) {
+  const guard = noRepeatGuard || new OrganicNoRepeatGuard();
   const channel = chooseOrganicChannel(config);
   const speed = Math.max(0.7, Math.min(1.4, Number(config.speedMultiplier || 1.0)));
   const targetDomain = normalizeSiteDomain(targetUrl);
@@ -131,8 +199,10 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped }
     const selected = (Array.isArray(config.searchEngines) && config.searchEngines.length)
       ? config.searchEngines.filter((e) => SEARCH_URLS[e])
       : ['Google', 'DuckDuckGo', 'Bing', 'Brave', 'Startpage'];
-    const orderedEngines = [...selected, ...SEARCH_FALLBACK_ORDER.filter((e) => !selected.includes(e) && selected.length === 0)];
-    const keywordBase = buildSearchKeyword(config, targetUrl);
+    const orderedEngines = guard.orderEnginesWithout3xRepeat(
+      [...selected, ...SEARCH_FALLBACK_ORDER.filter((e) => !selected.includes(e) && selected.length === 0)],
+    );
+    const keywordBase = guard.pickKeyword(config.keywords, buildSearchKeyword({ keywords: [] }, targetUrl));
     const engineFailures = {};
     let fallbackNote = '';
 
@@ -242,7 +312,7 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped }
   const socials = (Array.isArray(config.socialPlatforms) && config.socialPlatforms.length)
     ? config.socialPlatforms.filter((s) => SOCIAL_URLS[s])
     : ['Facebook', 'X', 'Reddit'];
-  const platformName = socials[Math.floor(Math.random() * socials.length)] || 'Facebook';
+  const platformName = guard.pickSocialPlatform(socials);
   const socialMeta = SOCIAL_URLS[platformName];
 
   const rawVariant = String(config.entryVariant || 'RANDOM').toUpperCase();
@@ -261,7 +331,7 @@ async function performOrganicEntry({ page, targetUrl, config, logFn, isStopped }
     await sleep(homeDwellMs * 0.55);
 
     if (usePostStep && ownUrls.length) {
-      const pickedOwn = ownUrls[Math.floor(Math.random() * ownUrls.length)];
+      const pickedOwn = guard.pickFreshUrl(ownUrls);
       logFn(`Social Post dwell -> ${pickedOwn}`);
       await page.goto(pickedOwn, { waitUntil: 'domcontentloaded', timeout: 18000, referer: socialMeta.home }).catch(() => {});
       postDwellMs = Math.round((2000 + Math.random() * 3000) * speed);
@@ -293,6 +363,7 @@ module.exports = {
   SEARCH_FALLBACK_ORDER,
   SOCIAL_URLS,
   DAY_NIGHT_HOURLY_WEIGHTS,
+  OrganicNoRepeatGuard,
   chooseOrganicChannel,
   buildSearchKeyword,
   performOrganicEntry,

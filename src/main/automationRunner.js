@@ -5,9 +5,9 @@ const crypto = require('crypto');
 const { WORKFLOW_PRESETS, REGION_CATALOG, pickPresetForTab, resolveScreenGeometry, isPrivateOrLocalIp, alignPresetToEngineVersion } = require('../shared/presets');
 const { normalizeSiteDomain, normalizeLinkEntries } = require('./storage');
 const { detectAvailableBrowser } = require('./browserFinder');
-const { verifyExitIpAndRegion, buildMixedPoolCandidates, isBlockedExfiltrationUrl } = require('./proxyEngine');
+const { verifyExitIpAndRegion, buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl } = require('./proxyEngine');
 const { buildContextStealthScript } = require('./fingerprintEngine');
-const { performOrganicEntry } = require('./organicEngine');
+const { performOrganicEntry, OrganicNoRepeatGuard } = require('./organicEngine');
 
 function hhMmToMinutes(hhMm) {
   const m = String(hhMm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
@@ -292,7 +292,10 @@ class AutomationRunner {
       spec: rawSpec,
       contexts: new Set(),
       liveTabs: new Map(),
+      activeExitIps: new Map(),
       usedPresetIds: new Set(),
+      noRepeatGuard: new OrganicNoRepeatGuard(),
+      consecutiveErrors: 0,
       browser: null,
       stopped: false,
     };
@@ -322,108 +325,180 @@ class AutomationRunner {
           ],
         });
 
-        const maxCycles = autoMode ? Math.max(1, Number(rawSpec.autoCycles || 5)) : 1;
+        const autoRestartCycle = Boolean(rawSpec.autoRestartCycle);
+        const maxCycles = (autoMode || autoRestartCycle) ? Math.max(1, Number(rawSpec.autoCycles || 5)) : 1;
         const runWindowMode = String(rawSpec.runWindowMode || 'NONE');
         const durationLimitMs = runWindowMode === 'DURATION' ? Math.max(5, Number(rawSpec.durationMinutes || 60)) * 60000 : 0;
 
-        for (let cycle = 1; cycle <= maxCycles && !session.stopped; cycle++) {
+        const isWithinRunWindow = () => {
           if (durationLimitMs > 0 && (Date.now() - session.startedAtMs) >= durationLimitMs) {
-            session.statusMessage = 'Run window duration reached cleanly.';
-            this.pushSessionLog(session, session.statusMessage);
-            break;
+            return { ok: false, reason: 'Run window duration reached cleanly.' };
           }
           if (runWindowMode === 'TIME_WINDOW') {
             const now = new Date();
             const curMin = now.getHours() * 60 + now.getMinutes();
             if (!isWithinTimeWindow(curMin, rawSpec.windowStartTime || '10:00', rawSpec.windowEndTime || '14:00')) {
-              session.statusMessage = `Outside configured Time Window (${rawSpec.windowStartTime || '10:00'}–${rawSpec.windowEndTime || '14:00'}).`;
+              return { ok: false, reason: `Outside configured Time Window (${rawSpec.windowStartTime || '10:00'}–${rawSpec.windowEndTime || '14:00'}).` };
+            }
+          }
+          return { ok: true };
+        };
+
+        // Pre-start proxy check with automatic retry (fail-closed if 0 proxies reachable)
+        const routingSpec = rawSpec.routing || { mode: 'DIRECT' };
+        let precheckedWorkingIds = null;
+        if (routingSpec.mode !== 'DIRECT' && !routingSpec.singleProxyId) {
+          const prePool = buildMixedPoolCandidates(this.store.state.proxies, routingSpec, urls[0], this.store);
+          if (prePool.mode === 'PROXY') {
+            if (prePool.allExhausted) {
+              session.status = 'ERROR';
+              session.statusMessage = prePool.reason || 'All proxies resting / in 24h cooldown.';
               this.pushSessionLog(session, session.statusMessage);
-              break;
+              return;
             }
-          }
-
-          session.cycles = cycle;
-          const cycleTabCount = autoMode ? Math.round(randRange(tabMin, tabMax)) : tabCount;
-          session.statusMessage = `Cycle ${cycle}/${maxCycles} running (${cycleTabCount} tabs)`;
-          const usedPresetIds = session.usedPresetIds;
-          usedPresetIds.clear();
-
-          const poolResult = buildMixedPoolCandidates(
-            this.store.state.proxies,
-            rawSpec.routing || { mode: 'DIRECT' },
-            urls[0],
-            this.store,
-          );
-
-          if (poolResult.mode === 'PROXY' && poolResult.allExhausted) {
-            session.statusMessage = poolResult.reason || 'All proxies resting / in 24h cooldown.';
-            this.pushSessionLog(session, session.statusMessage);
-            break;
-          }
-
-          // Launch tabs staggered to avoid burst fingerprint spikes
-          const tabPromises = [];
-          const activeCap = Math.min(cycleTabCount, Math.max(1, Number(settings.maxConcurrentLiveTabs || 6)));
-          const running = [];
-          const lowMemEnabled = rawSpec.lowMemoryPause !== undefined ? Boolean(rawSpec.lowMemoryPause) : Boolean(settings.lowMemoryPause);
-          const ramThreshold = Math.max(55, Math.min(95, Number(settings.ramThresholdPct || 85)));
-
-          for (let idx = 0; idx < cycleTabCount && !session.stopped; idx++) {
-            if (lowMemEnabled) {
-              const ramPct = getSystemRamUsedPct();
-              if (ramPct >= ramThreshold) {
-                this.pushSessionLog(session, `RAM guard paused new tab (${ramPct}% >= ${ramThreshold}%), waiting 4s...`);
-                await sleep(4000);
-              }
-            }
-            const targetUrl = urls[idx % urls.length];
-            const proxyCandidate = poolResult.mode === 'PROXY'
-              ? poolResult.ordered[idx % poolResult.ordered.length]
-              : null;
-
-            const runOne = async () => {
-              // Mobile-parity stagger so tabs NEVER open all at once in a synchronized burst
-              const staggerMs = idx === 0 ? 0 : idx * 3200 + Math.round(randRange(900, 2600));
-              if (staggerMs > 0) await sleep(staggerMs);
-              if (session.stopped) return;
-              await this.executeTabLifecycle({
-                session,
-                tabIndex: idx,
-                targetUrl,
-                linkEntries: session.linkEntries,
-                proxyCandidate,
-                usedPresetIds,
-              });
-            };
-
-            const p = runOne().finally(() => {
-              const pos = running.indexOf(p);
-              if (pos >= 0) running.splice(pos, 1);
+            const preCheck = await checkCandidatesWithRetry(prePool.ordered, {
+              maxRounds: 3,
+              onProgress: (msg) => {
+                session.statusMessage = msg;
+                this.pushSessionLog(session, msg);
+              },
+              isStopped: () => session.stopped,
             });
-            running.push(p);
-            tabPromises.push(p);
-            if (running.length >= activeCap) {
-              await Promise.race(running);
+            if (session.stopped) return;
+            if (!preCheck.working.length) {
+              session.status = 'ERROR';
+              session.statusMessage = 'No working proxy found after automatic retries. Direct fallback blocked.';
+              this.pushSessionLog(session, `${session.statusMessage} (${preCheck.failedLabels.slice(0, 4).join(', ')})`);
+              return;
             }
-          }
-
-          await Promise.allSettled(tabPromises);
-          if (!session.stopped && cycle < maxCycles) {
-            const gapMinSec = Math.max(4, Number(rawSpec.gapMinMin || 0) * 10);
-            const gapMaxSec = Math.max(gapMinSec + 4, Number(rawSpec.gapMaxMin || 0) * 15);
-            const waitCycleMs = rawSpec.autoMode && (rawSpec.gapMinMin || rawSpec.gapMaxMin)
-              ? Math.round(randRange(Math.min(gapMinSec, 60) * 1000, Math.min(gapMaxSec, 180) * 1000))
-              : Math.round(randRange(4000, 9000));
-            session.statusMessage = `Cycle ${cycle} complete. Waiting ${(waitCycleMs / 1000).toFixed(1)}s before fresh wipe & IP...`;
-            this.emitUpdate(this.getPublicSnapshot());
-            await sleep(waitCycleMs);
+            precheckedWorkingIds = new Set(preCheck.working.map((p) => p.id));
+            this.pushSessionLog(session, `Pre-start check passed: ${preCheck.working.length} working proxy profile(s) ready.`);
           }
         }
 
+        const baseTabCount = autoMode ? Math.round(randRange(tabMin, tabMax)) : tabCount;
+        const activeCap = Math.min(baseTabCount, Math.max(1, Number(settings.maxConcurrentLiveTabs || 6)));
+        const lowMemEnabled = rawSpec.lowMemoryPause !== undefined ? Boolean(rawSpec.lowMemoryPause) : Boolean(settings.lowMemoryPause);
+        const ramThreshold = Math.max(55, Math.min(95, Number(settings.ramThresholdPct || 85)));
+        const continuousWindow = autoRestartCycle && runWindowMode !== 'NONE';
+        const perSlotCycles = continuousWindow
+          ? 999
+          : (baseTabCount > activeCap ? Math.ceil((baseTabCount * maxCycles) / activeCap) : maxCycles);
+
+        session.cycles = 1;
+        session.statusMessage = `Running ${activeCap} independent tab slot(s)`;
+        this.emitUpdate(this.getPublicSnapshot());
+
+        const runManagedTabSlot = async (slotIndex) => {
+          const initialStaggerMs = slotIndex === 0 ? 0 : slotIndex * 3000 + Math.round(randRange(800, 2400));
+          if (initialStaggerMs > 0) await sleep(initialStaggerMs);
+
+          for (let slotCycle = 1; slotCycle <= perSlotCycles && !session.stopped; slotCycle++) {
+            const win = isWithinRunWindow();
+            if (!win.ok) {
+              session.statusMessage = win.reason;
+              this.pushSessionLog(session, win.reason);
+              break;
+            }
+            if (slotCycle > session.cycles) {
+              session.cycles = slotCycle;
+            }
+            if (lowMemEnabled) {
+              const ramPct = getSystemRamUsedPct();
+              if (ramPct >= ramThreshold) {
+                this.pushSessionLog(session, `RAM guard paused slot ${slotIndex + 1} (${ramPct}% >= ${ramThreshold}%), waiting 4s...`);
+                await sleep(4000);
+              }
+            }
+
+            const targetUrl = urls[(slotIndex + slotCycle - 1) % urls.length];
+            const triedFailedIds = new Set();
+            let slotSucceeded = false;
+
+            for (let retryAttempt = 0; retryAttempt < 5 && !session.stopped; retryAttempt++) {
+              const poolResult = buildMixedPoolCandidates(
+                this.store.state.proxies,
+                routingSpec,
+                targetUrl,
+                this.store,
+              );
+
+              if (poolResult.mode === 'PROXY' && poolResult.allExhausted) {
+                session.statusMessage = poolResult.reason || 'All proxies resting / in 24h cooldown.';
+                this.pushSessionLog(session, `Slot ${slotIndex + 1}: ${session.statusMessage}`);
+                break;
+              }
+
+              let proxyCandidate = null;
+              if (poolResult.mode === 'PROXY' && poolResult.ordered.length) {
+                let candidates = poolResult.ordered;
+                if (precheckedWorkingIds && retryAttempt === 0) {
+                  const preferred = candidates.filter((c) => precheckedWorkingIds.has(c.id));
+                  if (preferred.length) candidates = preferred;
+                }
+                const untried = candidates.filter((c) => !triedFailedIds.has(c.id));
+                const pickList = untried.length ? untried : candidates;
+                const pickIdx = (slotIndex + retryAttempt + session.tabsOpened) % pickList.length;
+                proxyCandidate = pickList[pickIdx];
+              }
+
+              const outcome = await this.executeTabLifecycle({
+                session,
+                tabIndex: session.tabsOpened,
+                targetUrl,
+                linkEntries: session.linkEntries,
+                proxyCandidate,
+                usedPresetIds: session.usedPresetIds,
+              });
+
+              if (outcome && outcome.ok) {
+                session.consecutiveErrors = 0;
+                slotSucceeded = true;
+                break;
+              }
+              if (session.stopped) break;
+
+              session.consecutiveErrors += 1;
+              if (outcome && outcome.failedProxyId) {
+                triedFailedIds.add(outcome.failedProxyId);
+              }
+              if (session.consecutiveErrors >= 12) {
+                session.status = 'ERROR';
+                session.statusMessage = 'Auto-stopped: 12 consecutive tab/proxy failures.';
+                session.stopped = true;
+                this.pushSessionLog(session, session.statusMessage);
+                break;
+              }
+
+              session.statusMessage = `IP nahi mila / load fail — Slot ${slotIndex + 1} retrying (${retryAttempt + 1}/5)...`;
+              this.pushSessionLog(session, `Slot ${slotIndex + 1}: ${outcome && outcome.reason ? outcome.reason : 'tab failed'}, replacing tab with fresh IP (retry ${retryAttempt + 1}/5)...`);
+              await sleep(Math.round(randRange(1800, 3600)));
+            }
+
+            if (session.stopped) break;
+            if (!slotSucceeded && !continuousWindow) {
+              this.pushSessionLog(session, `Slot ${slotIndex + 1}: exhausted 5 failover attempts on cycle ${slotCycle}.`);
+            }
+            if (slotCycle < perSlotCycles && !session.stopped) {
+              const gapMinSec = Math.max(4, Number(rawSpec.gapMinMin || 0) * 10);
+              const gapMaxSec = Math.max(gapMinSec + 4, Number(rawSpec.gapMaxMin || 0) * 15);
+              const waitCycleMs = rawSpec.autoMode && (rawSpec.gapMinMin || rawSpec.gapMaxMin)
+                ? Math.round(randRange(Math.min(gapMinSec, 60) * 1000, Math.min(gapMaxSec, 180) * 1000))
+                : Math.round(randRange(3000, 7200));
+              this.pushSessionLog(session, `Slot ${slotIndex + 1}: wiped cleanly; waiting ${(waitCycleMs / 1000).toFixed(1)}s before independent cycle ${slotCycle + 1}...`);
+              await sleep(waitCycleMs);
+            }
+          }
+        };
+
+        await Promise.all(
+          Array.from({ length: activeCap }, (_, slotIdx) => runManagedTabSlot(slotIdx))
+        );
+
         if (!session.stopped && session.status === 'RUNNING') {
           session.status = 'COMPLETED';
-          if (!session.statusMessage.includes('cooldown') && !session.statusMessage.includes('exhausted')) {
-            session.statusMessage = `Completed (${session.cycles} cycle, ${session.tabsOpened} tabs)`;
+          if (!session.statusMessage.includes('cooldown') && !session.statusMessage.includes('exhausted') && !session.statusMessage.includes('Window') && !session.statusMessage.includes('duration')) {
+            session.statusMessage = `Completed (${session.cycles} cycle(s), ${session.tabsOpened} tabs)`;
           }
         }
       } catch (err) {
@@ -499,13 +574,19 @@ class AutomationRunner {
       if (proxyCandidate) {
         const proxySessId = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
         let verified = null;
-        for (let attempt = 1; attempt <= (proxyCandidate.section === 'MY_ROTATING' ? 3 : 1); attempt++) {
-          if (session.stopped) return;
+        const maxVerifyTries = proxyCandidate.section === 'MY_ROTATING' ? 3 : 2;
+        for (let attempt = 1; attempt <= maxVerifyTries; attempt++) {
+          if (session.stopped) return { ok: false, reason: 'stopped' };
           try {
             const trySessId = attempt === 1 ? proxySessId : crypto.randomUUID().replace(/-/g, '').slice(0, 10);
             const res = await verifyExitIpAndRegion(proxyCandidate, trySessId);
             if (isPrivateOrLocalIp(res.exitIp)) {
               this.pushSessionLog(session, `Tab ${tabIndex + 1}: rejected private/local exit IP ${res.exitIp}`);
+              continue;
+            }
+            if (this.isExitIpActiveInOtherTab(session, res.exitIp, tabEntry.id)) {
+              this.pushSessionLog(session, `Tab ${tabIndex + 1}: exit IP ${res.exitIp} already active in parallel tab, retrying fresh IP...`);
+              if (proxyCandidate.section !== 'MY_ROTATING') break;
               continue;
             }
             const remMs = this.store.getIpCooldownRemainingMs(res.exitIp, targetUrl);
@@ -517,7 +598,7 @@ class AutomationRunner {
             break;
           } catch (vErr) {
             this.pushSessionLog(session, `Tab ${tabIndex + 1}: verify attempt ${attempt} failed (${vErr.message})`);
-            if (attempt < 3) await sleep(1500);
+            if (attempt < maxVerifyTries) await sleep(1500);
           }
         }
         if (!verified) {
@@ -526,9 +607,10 @@ class AutomationRunner {
           tabEntry.exitIp = 'Blocked (Fail-Closed)';
           session.errors += 1;
           this.emitUpdate(this.getPublicSnapshot());
-          return;
+          return { ok: false, failedProxyId: proxyCandidate.id, reason: 'Proxy exit IP verify failed / duplicate / cooled down' };
         }
         verifiedIp = verified.exitIp;
+        session.activeExitIps.set(tabEntry.id, verifiedIp);
         const catalogReg = REGION_CATALOG[verified.countryCode] || REGION_CATALOG.US;
         region = {
           country: verified.countryCode,
@@ -709,9 +791,13 @@ class AutomationRunner {
             page,
             targetUrl: linkUrl,
             config: orgCfg,
+            noRepeatGuard: session.noRepeatGuard,
             logFn: (m) => this.pushSessionLog(session, `Tab ${tabIndex + 1}: ${m}`),
             isStopped: () => session.stopped,
           });
+          if (orgRes && orgRes.entryType && orgRes.entryType.toLowerCase().includes('fail')) {
+            throw new Error(orgRes.fallbackReason || 'Organic entry load failed');
+          }
           tabEntry.status = orgRes.entryType;
         } else {
           tabEntry.status = linksPlan.length > 1 ? `Link ${linkIdx + 1}/${linksPlan.length}` : 'Loading Target';
@@ -781,12 +867,18 @@ class AutomationRunner {
       tabEntry.status = session.stopped ? 'Stopped' : 'Done & Wiped';
       tabEntry.stepLabel = session.stopped ? 'Stopped by user' : 'Cycle complete · profile wiped';
       this.pushSessionLog(session, `Tab ${tabIndex + 1}: finished cleanly — wiping isolated profile & cookies.`);
+      return { ok: !session.stopped, reason: session.stopped ? 'stopped' : 'done' };
     } catch (err) {
+      if (proxyCandidate) {
+        this.store.markProxyFailedOnSite(proxyCandidate.id, targetUrl);
+      }
       tabEntry.status = 'Error';
       tabEntry.stepLabel = err.message || 'Tab error';
       session.errors += 1;
       this.pushSessionLog(session, `Tab ${tabIndex + 1} error: ${err.message}`);
+      return { ok: false, failedProxyId: proxyCandidate ? proxyCandidate.id : null, reason: err.message || 'Tab error' };
     } finally {
+      session.activeExitIps.delete(tabEntry.id);
       session.liveTabs.delete(tabEntry.id);
       if (context) {
         session.contexts.delete(context);
@@ -794,6 +886,14 @@ class AutomationRunner {
       }
       this.emitUpdate(this.getPublicSnapshot());
     }
+  }
+
+  isExitIpActiveInOtherTab(session, exitIp, selfTabId) {
+    if (!session || !session.activeExitIps || !exitIp || exitIp === 'DIRECT') return false;
+    for (const [tid, ip] of session.activeExitIps.entries()) {
+      if (tid !== selfTabId && ip === exitIp) return true;
+    }
+    return false;
   }
 
   resolveStepsForLink(planItem, session) {
@@ -1064,6 +1164,7 @@ class AutomationRunner {
     const prevCount = Math.max(1, s.liveTabs.size);
     this.pushSessionLog(s, `Rotate All: wiping ${prevCount} live tab(s) and launching fresh isolated profiles...`);
     for (const [tid, item] of Array.from(s.liveTabs.entries())) {
+      s.activeExitIps.delete(tid);
       s.liveTabs.delete(tid);
       s.contexts.delete(item.context);
       await item.context.close().catch(() => {});
@@ -1226,6 +1327,7 @@ class AutomationRunner {
       return { ok: true };
     }
     if (action === 'close') {
+      s.activeExitIps.delete(tabId);
       s.liveTabs.delete(tabId);
       s.contexts.delete(item.context);
       await item.context.close().catch(() => {});
@@ -1264,6 +1366,7 @@ class AutomationRunner {
     s.stopped = true;
     s.status = 'STOPPED';
     s.statusMessage = 'Stopped manually (profile wiped)';
+    s.activeExitIps.clear();
     s.liveTabs.clear();
     for (const ctx of Array.from(s.contexts)) {
       await ctx.close().catch(() => {});

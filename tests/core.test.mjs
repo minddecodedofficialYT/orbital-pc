@@ -26,10 +26,11 @@ const {
   parseBulkProxyLines,
   defaultOrganicConfig,
 } = require('../src/main/storage');
-const { buildMixedPoolCandidates, isBlockedExfiltrationUrl } = require('../src/main/proxyEngine');
+const { buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl } = require('../src/main/proxyEngine');
 const { buildContextStealthScript } = require('../src/main/fingerprintEngine');
 const { findChromeExeRecursive, detectAvailableBrowser } = require('../src/main/browserFinder');
-const { chooseOrganicChannel, DAY_NIGHT_HOURLY_WEIGHTS } = require('../src/main/organicEngine');
+const { chooseOrganicChannel, OrganicNoRepeatGuard, DAY_NIGHT_HOURLY_WEIGHTS } = require('../src/main/organicEngine');
+const { AutomationRunner } = require('../src/main/automationRunner');
 
 test('presets count 35 across mobile, tablet, desktop and clampNavigatorDeviceMemoryGb never returns 6 or 16', () => {
   assert.equal(DEVICE_PRESETS.length, 35);
@@ -265,4 +266,76 @@ test('multi-link normalization, bulk links parser, organic visit analytics & sch
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('allowedFreeCountries filters FREE pool by country codes cleanly and checkCandidatesWithRetry handles empty input', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-pc-countries-'));
+  try {
+    const store = new OrbitalStore(tmpDir);
+    const usFree = store.addOrUpdateProxy({ section: 'FREE', host: '198.51.100.10', port: 8080, country: 'US', lastTestStatus: 'REACHABLE' });
+    store.addOrUpdateProxy({ section: 'FREE', host: '198.51.100.11', port: 8080, country: 'DE', lastTestStatus: 'REACHABLE' });
+
+    const usOnly = buildMixedPoolCandidates(
+      store.state.proxies,
+      { mode: 'AUTO', allowMyFixed: false, allowMyRotating: false, allowFree: true, allowedFreeCountries: ['US'] },
+      'https://example.com',
+      store,
+    );
+    assert.equal(usOnly.allExhausted, false);
+    assert.equal(usOnly.ordered.length, 1);
+    assert.equal(usOnly.ordered[0].id, usFree.id);
+
+    const noJp = buildMixedPoolCandidates(
+      store.state.proxies,
+      { mode: 'AUTO', allowMyFixed: false, allowMyRotating: false, allowFree: true, allowedFreeCountries: ['JP'] },
+      'https://example.com',
+      store,
+    );
+    assert.equal(noJp.allExhausted, true);
+
+    const emptyRetry = await checkCandidatesWithRetry([]);
+    assert.deepEqual(emptyRetry, { working: [], failedLabels: [] });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('OrganicNoRepeatGuard blocks consecutive keyword, 3x consecutive engine, and 30m landing URL repeat', () => {
+  const guard = new OrganicNoRepeatGuard();
+  const kw1 = guard.pickKeyword(['alpha', 'beta'], 'https://example.com');
+  const kw2 = guard.pickKeyword(['alpha', 'beta'], 'https://example.com');
+  assert.notEqual(kw1, kw2);
+
+  // Two consecutive Google picks -> third call moves Google to the end
+  assert.equal(guard.orderEnginesWithout3xRepeat(['Google', 'Bing'])[0], 'Google');
+  assert.equal(guard.orderEnginesWithout3xRepeat(['Google', 'Bing'])[0], 'Google');
+  const ordered = guard.orderEnginesWithout3xRepeat(['Google', 'Bing']);
+  assert.equal(ordered[0], 'Bing');
+
+  const now = 1_700_000_000_000;
+  const firstPicked = guard.pickFreshUrl(['https://example.com/a'], now);
+  assert.equal(firstPicked, 'https://example.com/a');
+  const picked = guard.pickFreshUrl(['https://example.com/a', 'https://example.com/b'], now + 60_000);
+  assert.equal(picked, 'https://example.com/b');
+});
+
+test('contextual entropy script enforces monotonic perf jitter + strict permission deny + runner activeExitIps check', () => {
+  const preset = DEVICE_PRESETS.find((p) => p.category === 'MOBILE');
+  const geom = resolveScreenGeometry(preset, 77);
+  const js = buildContextStealthScript({
+    preset,
+    geometry: geom,
+    region: { country: 'US', locale: 'en-US', timezone: 'America/New_York' },
+    seed: 77,
+    engineVersion: '134.0.6998.89',
+  });
+  assert.ok(js.includes('clipboard-read'));
+  assert.ok(js.includes('lastPerf'));
+  assert.equal(/autopilot|orbital|leakguard/i.test(js), false);
+
+  const runner = new AutomationRunner({ state: {} }, () => {});
+  const mockSession = { activeExitIps: new Map([['tab_1', '203.0.113.5']]) };
+  assert.equal(runner.isExitIpActiveInOtherTab(mockSession, '203.0.113.5', 'tab_2'), true);
+  assert.equal(runner.isExitIpActiveInOtherTab(mockSession, '203.0.113.5', 'tab_1'), false);
+  assert.equal(runner.isExitIpActiveInOtherTab(mockSession, '203.0.113.9', 'tab_2'), false);
 });

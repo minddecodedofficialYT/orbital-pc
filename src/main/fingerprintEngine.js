@@ -435,6 +435,32 @@ function buildContextStealthScript({ preset, geometry, region, seed = 1, connect
       }
     });
   }
+
+  // 9. Contextual Entropy (monotonic performance.now jitter) & Strict Default Permissions Deny
+  try {
+    if (window.performance && typeof window.performance.now === 'function') {
+      var origPerfNow = window.performance.now.bind(window.performance);
+      var lastPerf = 0;
+      var perfSeed = (TAB_SEED & 255) * 0.00025;
+      window.performance.now = function() {
+        var raw = origPerfNow() + perfSeed + ((prng() - 0.5) * 0.04);
+        if (raw <= lastPerf) raw = lastPerf + 0.001;
+        lastPerf = raw;
+        return raw;
+      };
+    }
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      var origPermQuery = navigator.permissions.query.bind(navigator.permissions);
+      var blockedPerms = { camera: true, microphone: true, notifications: true, midi: true, 'clipboard-read': true };
+      navigator.permissions.query = function(desc) {
+        var pname = desc && desc.name ? String(desc.name).toLowerCase() : '';
+        if (blockedPerms[pname]) {
+          return Promise.resolve({ state: 'denied', name: pname, onchange: null, addEventListener: function(){}, removeEventListener: function(){}, dispatchEvent: function(){ return true; } });
+        }
+        return origPermQuery(desc);
+      };
+    }
+  } catch (e) {}
 })();
 `;
 }
