@@ -205,7 +205,8 @@ app.whenReady().then(() => {
 
   ipcMain.handle('orbital:refreshAllTabs', async (_, sessionId) => runner.refreshAllTabs(sessionId));
   ipcMain.handle('orbital:rotateAllTabs', async (_, sessionId) => runner.rotateAllTabs(sessionId));
-  ipcMain.handle('orbital:tabAction', async (_, { sessionId, tabId, action }) => runner.tabAction(sessionId, tabId, action));
+  ipcMain.handle('orbital:tabAction', async (_, { sessionId, tabId, action, payload }) => runner.tabAction(sessionId, tabId, action, payload));
+  ipcMain.handle('orbital:captureTabFrame', async (_, { sessionId, tabId }) => runner.captureTabFrame(sessionId, tabId));
 
   ipcMain.handle('orbital:bulkTestProxies', async (_, { proxyIds = [] } = {}) => {
     const targets = store.state.proxies.filter((p) => !proxyIds.length || proxyIds.includes(p.id)).slice(0, 40);

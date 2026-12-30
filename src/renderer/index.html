@@ -203,10 +203,28 @@
               <label class="switch-label"><input id="auto-loop-mode" type="checkbox" /> Auto Mode</label>
             </div>
 
-            <div id="fixed-tabs-wrap" class="form-row small-mt">
-              <label>Parallel Tabs (1–20)
-                <input id="auto-tabs" type="number" min="1" max="20" value="3" />
-              </label>
+            <div id="fixed-tabs-wrap" class="small-mt">
+              <div id="auto-tabs-slider-box" style="margin-bottom:10px;">
+                <div class="dotted-slider-header">
+                  <div>
+                    <strong style="font-size:13px;">Parallel Tabs (Isolated Profiles)</strong>
+                    <div class="muted">Slide 1–20 dots like Android Orbital</div>
+                  </div>
+                  <span class="badge" id="auto-tabs-badge">3 tabs</span>
+                </div>
+                <div class="dotted-slider-row">
+                  <button type="button" id="auto-tabs-minus" class="dotted-step-btn">−</button>
+                  <div class="dotted-slider-wrap">
+                    <div class="dotted-track">
+                      <div class="dotted-fill" id="auto-tabs-dotted-fill" style="width:11%;"></div>
+                      <div class="dotted-dots" id="auto-tabs-dotted-dots"></div>
+                    </div>
+                    <div class="dotted-thumb" id="auto-tabs-dotted-thumb" style="left:11%;"></div>
+                    <input id="auto-tabs" class="dotted-range" type="range" min="1" max="20" value="3" />
+                  </div>
+                  <button type="button" id="auto-tabs-plus" class="dotted-step-btn">+</button>
+                </div>
+              </div>
               <label>Device Profile Mix
                 <select id="auto-device-mix">
                   <option value="MIXED">Mixed (Mobile + Desktop)</option>
@@ -268,17 +286,54 @@
         </div>
       </section>
 
-      <!-- LIVE SESSIONS -->
+      <!-- LIVE SESSIONS (MOBILE-STYLE CLICKABLE TAB STRIP + LIVE EMBEDDED SCREEN VIEWER) -->
       <section id="tab-sessions" class="tab-panel">
         <div class="page-head">
           <div>
-            <div class="kicker">ISOLATED CONTEXT MONITOR</div>
+            <div class="kicker">ISOLATED TAB WORKSPACE</div>
             <h1>Live Sessions</h1>
           </div>
         </div>
         <div id="sessions-container" class="col-stack">
           <div class="card muted">No sessions launched yet.</div>
         </div>
+
+        <!-- PERSISTENT LIVE EMBEDDED TAB VIEWER (CLICK ANY TAB CARD ABOVE TO SWITCH SCREEN) -->
+        <div id="live-viewer-card" class="card hidden small-mt">
+          <div class="card-head-row">
+            <div>
+              <h3 id="live-viewer-title" style="margin:0;">Tab 1 Live Screen</h3>
+              <p id="live-viewer-subtitle" class="muted">Click any tab card above to inspect its screen live.</p>
+            </div>
+            <div class="row-gap">
+              <button id="btn-live-back" class="btn-soft sm">← Back</button>
+              <button id="btn-live-fwd" class="btn-soft sm">Forward →</button>
+              <button id="btn-live-reload" class="btn-soft sm">↻ Reload</button>
+              <button id="btn-live-popout" class="btn-soft sm">↗ Open Window</button>
+              <button id="btn-live-inspect" class="btn-soft sm">🛡 Privacy Check</button>
+              <button id="btn-live-close" class="btn-danger sm">✕ Close Tab</button>
+            </div>
+          </div>
+
+          <div class="live-browser-shell small-mt">
+            <div class="live-browser-bar">
+              <input id="live-tab-url-input" type="text" placeholder="https://..." style="flex:1;" />
+              <button id="btn-live-go" class="btn-gradient sm">Go</button>
+            </div>
+
+            <div id="live-viewport-stage" class="live-viewport-frame">
+              <img id="live-tab-screen-img" class="live-viewport-img hidden" alt="Live isolated tab screen" />
+              <div id="live-tab-placeholder" class="live-viewport-placeholder">
+                Waiting for tab screen frame... (Click directly on this screen once loaded to interact or scroll!)
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <details id="tech-logs-wrap" class="tech-logs-details hidden small-mt">
+          <summary>Technical Activity Log (<span id="tech-logs-count">0</span> events) — optional developer view</summary>
+          <div id="tech-logs-box" class="log-box"></div>
+        </details>
       </section>
 
       <!-- PROXIES -->
@@ -603,9 +658,24 @@
               <option value="TABLET">Tablet Android</option>
             </select>
           </label>
-          <label>Parallel Tabs (1–20)
-            <input id="sch-tabs" type="number" min="1" max="20" value="3" />
-          </label>
+          <div style="grid-column:1 / -1;">
+            <div class="dotted-slider-header">
+              <strong style="font-size:12px;color:var(--muted);">Parallel Tabs (1–20)</strong>
+              <span class="badge" id="sch-tabs-badge">3 tabs</span>
+            </div>
+            <div class="dotted-slider-row">
+              <button type="button" id="sch-tabs-minus" class="dotted-step-btn">−</button>
+              <div class="dotted-slider-wrap">
+                <div class="dotted-track">
+                  <div class="dotted-fill" id="sch-tabs-dotted-fill" style="width:11%;"></div>
+                  <div class="dotted-dots" id="sch-tabs-dotted-dots"></div>
+                </div>
+                <div class="dotted-thumb" id="sch-tabs-dotted-thumb" style="left:11%;"></div>
+                <input id="sch-tabs" class="dotted-range" type="range" min="1" max="20" value="3" />
+              </div>
+              <button type="button" id="sch-tabs-plus" class="dotted-step-btn">+</button>
+            </div>
+          </div>
         </div>
 
         <div id="sch-custom-js-wrap" class="hidden">
@@ -772,6 +842,20 @@
       <div class="row-gap small-mt">
         <button id="btn-save-steps-modal" class="btn-gradient">Apply Steps</button>
         <button class="btn-soft" data-close-modal="modal-steps">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PRIVACY & FINGERPRINT CHECK -->
+  <div id="modal-env-check" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="card-head-row">
+        <h3 style="margin:0;">Tab Privacy &amp; Fingerprint Check</h3>
+        <span class="badge green">Isolated Profile</span>
+      </div>
+      <div id="env-check-grid" class="env-grid"></div>
+      <div class="row-gap small-mt">
+        <button class="btn-gradient" data-close-modal="modal-env-check">OK</button>
       </div>
     </div>
   </div>

@@ -183,6 +183,75 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); backgr
 .tab-cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(275px, 1fr)); gap: 10px; margin-top: 10px; }
 .tab-mini-card { border: 1px solid var(--border); background: var(--card-inner); border-radius: 14px; padding: 10px 12px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
 
+/* Orbital Dotted Slider (Android OrbitalDottedSlider parity) */
+.dotted-slider-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.dotted-slider-row { display: flex; align-items: center; gap: 8px; }
+.dotted-step-btn {
+  width: 30px; height: 30px; border-radius: 99px; border: 1px solid var(--border);
+  background: var(--card-inner); color: var(--primary); font-weight: 800; font-size: 16px;
+  cursor: pointer; display: grid; place-items: center; flex-shrink: 0;
+}
+.dotted-slider-wrap { position: relative; flex: 1; height: 30px; display: flex; align-items: center; user-select: none; }
+.dotted-track {
+  position: relative; width: 100%; height: 14px; border-radius: 99px;
+  background: #ede4f7; overflow: hidden; border: 1px solid var(--border);
+}
+.dotted-fill {
+  position: absolute; left: 0; top: 0; bottom: 0; background: var(--grad); border-radius: 99px;
+  transition: width 0.08s ease;
+}
+.dotted-dots {
+  position: absolute; inset: 0; display: flex; justify-content: space-between; align-items: center;
+  padding: 0 7px; pointer-events: none; z-index: 2;
+}
+.dotted-dot { width: 4px; height: 4px; border-radius: 50%; background: rgba(255,255,255,0.85); }
+.dotted-dot.inactive { background: rgba(123, 75, 255, 0.3); }
+.dotted-thumb {
+  position: absolute; top: 50%; width: 12px; height: 26px; border-radius: 99px;
+  background: var(--grad); border: 2px solid #fff; box-shadow: 0 2px 8px rgba(217,54,144,0.45);
+  transform: translate(-50%, -50%); pointer-events: none; z-index: 3; transition: left 0.08s ease;
+}
+.dotted-range {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; z-index: 4; margin: 0;
+}
+
+/* Mobile-style Live Sessions Tab Strip & Embedded Screen Viewer */
+.tab-strip-row { display: flex; gap: 10px; overflow-x: auto; padding: 4px 2px 8px; }
+.tab-strip-card {
+  min-width: 245px; max-width: 270px; flex-shrink: 0; border-radius: 18px;
+  border: 1px solid var(--border); background: var(--card-inner); padding: 11px 13px;
+  cursor: pointer; transition: 0.14s ease; display: flex; flex-direction: column; gap: 5px;
+}
+.tab-strip-card:hover { border-color: #e58bc5; }
+.tab-strip-card.active {
+  background: #fff; border: 2px solid var(--primary);
+  box-shadow: 0 6px 18px rgba(217, 54, 144, 0.16);
+}
+.tab-num-circle {
+  width: 26px; height: 26px; border-radius: 50%; background: var(--grad); color: #fff;
+  font-size: 12px; font-weight: 800; display: grid; place-items: center; flex-shrink: 0;
+}
+.live-browser-shell { display: flex; flex-direction: column; gap: 10px; }
+.live-browser-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.live-viewport-frame {
+  position: relative; background: #141122; border-radius: 16px; border: 1px solid var(--border);
+  min-height: 440px; max-height: 600px; display: flex; align-items: center; justify-content: center;
+  overflow: hidden;
+}
+.live-viewport-img {
+  max-width: 100%; max-height: 590px; object-fit: contain; display: block; cursor: pointer;
+  border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,0.45);
+}
+.live-viewport-placeholder {
+  color: #cbd5e1; font-size: 13px; text-align: center; padding: 36px 20px; max-width: 420px;
+}
+.tech-logs-details {
+  border: 1px solid var(--border); background: var(--card-inner); border-radius: 14px; padding: 10px 14px;
+}
+.tech-logs-details summary { cursor: pointer; font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.env-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.env-cell { background: var(--card-inner); border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; font-size: 12px; word-break: break-word; }
+
 .log-box {
   background: #171326; color: #e2ddf5; font-family: monospace; font-size: 11px;
   padding: 10px; border-radius: 12px; max-height: 175px; overflow-y: auto; margin-top: 10px; white-space: pre-wrap;

@@ -312,6 +312,7 @@ class AutomationRunner {
             '--disable-features=AsyncDns',
             '--disable-background-timer-throttling',
             '--disable-renderer-backgrounding',
+            '--disable-backgrounding-occluded-windows',
           ],
         });
 
@@ -607,7 +608,7 @@ class AutomationRunner {
       });
       await context.addInitScript(initJs);
       const page = await context.newPage();
-      session.liveTabs.set(tabEntry.id, { page, context, tabEntry, targetUrl });
+      session.liveTabs.set(tabEntry.id, { page, context, tabEntry, targetUrl, geom, region, verifiedIp });
 
       const linksPlan = Array.isArray(linkEntries) && linkEntries.length
         ? linkEntries
@@ -935,7 +936,34 @@ class AutomationRunner {
     return { ok: true };
   }
 
-  async tabAction(sessionId, tabId, action) {
+  async captureTabFrame(sessionId, tabId) {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.stopped) return { ok: false, reason: 'stopped' };
+    let item = tabId ? s.liveTabs.get(tabId) : null;
+    if (!item && s.liveTabs.size > 0) {
+      item = s.liveTabs.values().next().value;
+    }
+    if (!item || !item.page) {
+      return { ok: false, reason: 'no_live_tab' };
+    }
+    try {
+      const buf = await item.page.screenshot({ type: 'jpeg', quality: 72, timeout: 4000 });
+      item.tabEntry.currentUrl = item.page.url() || item.tabEntry.currentUrl;
+      return {
+        ok: true,
+        sessionId,
+        tabId: item.tabEntry.id,
+        url: item.tabEntry.currentUrl,
+        viewportWidth: item.geom ? item.geom.viewportWidth : 412,
+        viewportHeight: item.geom ? item.geom.viewportHeight : 800,
+        dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+      };
+    } catch {
+      return { ok: false, reason: 'capturing' };
+    }
+  }
+
+  async tabAction(sessionId, tabId, action, payload = {}) {
     const s = this.sessions.get(sessionId);
     if (!s) return { ok: false, error: 'Session not found' };
     const item = s.liveTabs.get(tabId);
@@ -957,6 +985,36 @@ class AutomationRunner {
       this.emitUpdate(this.getPublicSnapshot());
       return { ok: true };
     }
+    if (action === 'forward') {
+      await item.page.goForward({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+      item.tabEntry.currentUrl = item.page.url();
+      this.emitUpdate(this.getPublicSnapshot());
+      return { ok: true };
+    }
+    if (action === 'goto' && payload.url) {
+      const u = String(payload.url).trim();
+      const target = u.includes('://') ? u : `https://${u}`;
+      await item.page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      item.tabEntry.currentUrl = item.page.url();
+      this.emitUpdate(this.getPublicSnapshot());
+      return { ok: true };
+    }
+    if (action === 'clickAt') {
+      const vw = item.geom ? item.geom.viewportWidth : 412;
+      const vh = item.geom ? item.geom.viewportHeight : 800;
+      const x = Math.max(2, Math.min(vw - 2, Math.round(Number(payload.xFrac || 0.5) * vw)));
+      const y = Math.max(2, Math.min(vh - 2, Math.round(Number(payload.yFrac || 0.5) * vh)));
+      await item.page.mouse.click(x, y).catch(() => {});
+      await sleep(300);
+      item.tabEntry.currentUrl = item.page.url();
+      this.emitUpdate(this.getPublicSnapshot());
+      return { ok: true };
+    }
+    if (action === 'wheel') {
+      const dy = Number(payload.deltaY || 240);
+      await item.page.mouse.wheel(0, dy).catch(() => {});
+      return { ok: true };
+    }
     if (action === 'close') {
       s.liveTabs.delete(tabId);
       s.contexts.delete(item.context);
@@ -975,9 +1033,17 @@ class AutomationRunner {
         hardwareConcurrency: navigator.hardwareConcurrency,
         languages: navigator.languages,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        screen: `${screen.width}x${screen.height}`,
       })).catch((e) => ({ error: e.message }));
-      this.pushSessionLog(s, `Env Check [${item.tabEntry.title}]: ${JSON.stringify(diag)}`);
-      return { ok: true, diag };
+      return {
+        ok: true,
+        diag: {
+          ...diag,
+          exitIp: item.verifiedIp || item.tabEntry.exitIp || 'DIRECT',
+          country: item.region ? item.region.country : item.tabEntry.country,
+          deviceName: item.tabEntry.deviceName,
+        },
+      };
     }
     return { ok: false, error: 'Unknown action' };
   }
