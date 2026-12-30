@@ -205,6 +205,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('orbital:refreshAllTabs', async (_, sessionId) => runner.refreshAllTabs(sessionId));
   ipcMain.handle('orbital:rotateAllTabs', async (_, sessionId) => runner.rotateAllTabs(sessionId));
+  ipcMain.handle('orbital:verifyAllSessionIps', async (_, sessionId) => runner.verifyAllSessionIps(sessionId));
   ipcMain.handle('orbital:tabAction', async (_, { sessionId, tabId, action, payload }) => runner.tabAction(sessionId, tabId, action, payload));
   ipcMain.handle('orbital:captureTabFrame', async (_, { sessionId, tabId }) => runner.captureTabFrame(sessionId, tabId));
 

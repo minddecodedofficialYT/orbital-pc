@@ -61,11 +61,12 @@
         <div class="card">
           <div class="card-head-row">
             <div>
-              <h3>Browser Isolation Engine (Bundled Chromium / Chrome)</h3>
-              <p id="home-browser-detail" class="muted">Detecting Orbital Dedicated Chromium / Chrome / Edge...</p>
+              <h3>Browser Isolation Engine (Bundled Chromium)</h3>
+              <p id="home-browser-detail" class="muted">Detecting Orbital Dedicated Chromium...</p>
             </div>
             <div class="row-gap">
-              <button id="btn-install-chromium" class="btn-soft">Verify / Install Chromium</button>
+              <span id="home-engine-ready-badge" class="badge green hidden">✓ Bundled &amp; Ready (No USB / Download Needed)</span>
+              <button id="btn-install-chromium" class="btn-soft hidden">Install Chromium</button>
               <button id="btn-sync-free-home" class="btn-soft">Sync Server Proxies</button>
             </div>
           </div>
@@ -302,29 +303,34 @@
         <div id="live-viewer-card" class="card hidden small-mt">
           <div class="card-head-row">
             <div>
-              <h3 id="live-viewer-title" style="margin:0;">Tab 1 Live Screen</h3>
-              <p id="live-viewer-subtitle" class="muted">Click any tab card above to inspect its screen live.</p>
+              <h3 id="live-viewer-title" style="margin:0;">Tab 1 · Identity</h3>
+              <p id="live-viewer-subtitle" class="muted">Preparing isolated context...</p>
             </div>
             <div class="row-gap">
-              <button id="btn-live-back" class="btn-soft sm">← Back</button>
-              <button id="btn-live-fwd" class="btn-soft sm">Forward →</button>
-              <button id="btn-live-reload" class="btn-soft sm">↻ Reload</button>
-              <button id="btn-live-popout" class="btn-soft sm">↗ Open Window</button>
-              <button id="btn-live-inspect" class="btn-soft sm">🛡 Privacy Check</button>
-              <button id="btn-live-close" class="btn-danger sm">✕ Close Tab</button>
+              <button class="sel-chip active btn-vp-mode" data-vpmode="MOBILE" id="btn-vp-mobile">Mobile 394</button>
+              <button class="sel-chip btn-vp-mode" data-vpmode="TABLET" id="btn-vp-tablet">Tablet 800</button>
+              <button class="sel-chip btn-vp-mode" data-vpmode="DESKTOP" id="btn-vp-desktop">Desktop 1280</button>
             </div>
           </div>
 
+          <div id="live-step-banner" class="step-banner-pill small-mt">🌐 Initializing isolated tab...</div>
+
           <div class="live-browser-shell small-mt">
             <div class="live-browser-bar">
+              <button id="btn-live-back" class="btn-soft sm">←</button>
+              <button id="btn-live-fwd" class="btn-soft sm">→</button>
+              <button id="btn-live-reload" class="btn-soft sm">↻</button>
               <input id="live-tab-url-input" type="text" placeholder="https://..." style="flex:1;" />
               <button id="btn-live-go" class="btn-gradient sm">Go</button>
+              <button id="btn-live-inspect" class="btn-soft sm">🛡 Privacy Check</button>
+              <button id="btn-live-popout" class="btn-soft sm">↗ Window</button>
+              <button id="btn-live-close" class="btn-danger sm">✕</button>
             </div>
 
             <div id="live-viewport-stage" class="live-viewport-frame">
               <img id="live-tab-screen-img" class="live-viewport-img hidden" alt="Live isolated tab screen" />
               <div id="live-tab-placeholder" class="live-viewport-placeholder">
-                Waiting for tab screen frame... (Click directly on this screen once loaded to interact or scroll!)
+                Starting isolated browser screen... (Website opens here live once IP verification finishes!)
               </div>
             </div>
           </div>

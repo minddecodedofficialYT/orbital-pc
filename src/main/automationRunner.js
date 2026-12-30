@@ -230,7 +230,11 @@ class AutomationRunner {
         tabsOpened: s.tabsOpened,
         scrolls: s.scrolls,
         clicks: s.clicks,
+        refreshes: s.refreshes || 0,
+        dataBytes: s.dataBytes || 0,
         errors: s.errors,
+        deviceMix: s.spec.deviceMix || 'MIXED',
+        tabCap: Math.max(1, Number((this.store.state.settings && this.store.state.settings.maxConcurrentLiveTabs) || 6)),
         statusMessage: s.statusMessage,
         tabs: s.tabs,
         logs: s.logs.slice(-60),
@@ -279,6 +283,8 @@ class AutomationRunner {
       tabsOpened: 0,
       scrolls: 0,
       clicks: 0,
+      refreshes: 0,
+      dataBytes: 0,
       errors: 0,
       statusMessage: 'Initializing browser & routing pool...',
       tabs: [],
@@ -465,12 +471,18 @@ class AutomationRunner {
     const tabEntry = {
       id: `tab_${session.cycles}_${tabIndex + 1}_${Math.random().toString(16).slice(2, 6)}`,
       title: `Tab ${tabIndex + 1} (${category})`,
+      category,
       status: 'Verifying IP...',
       exitIp: proxyCandidate ? 'Verifying...' : 'DIRECT',
       country: '',
+      timezone: '',
+      locale: '',
+      proxyLabel: proxyCandidate ? `${proxyCandidate.protocol} · ${proxyCandidate.host}:${proxyCandidate.port}` : 'DIRECT - own IP',
       deviceName: '',
+      viewportLabel: category === 'DESKTOP' ? 'Desktop 1280px' : (category === 'TABLET' ? 'Tablet 800px' : 'Mobile 410px'),
+      dataBytes: 0,
       currentUrl: targetUrl,
-      stepLabel: 'Preparing',
+      stepLabel: proxyCandidate ? 'Verifying proxy exit IP before loading target page...' : 'Launching isolated browser profile...',
     };
     session.tabs.push(tabEntry);
     session.tabsOpened += 1;
@@ -526,6 +538,9 @@ class AutomationRunner {
         };
         tabEntry.exitIp = verifiedIp;
         tabEntry.country = verified.countryCode;
+        tabEntry.timezone = region.timezone || '';
+        tabEntry.locale = region.locale || '';
+        tabEntry.stepLabel = `Verified IP ${verifiedIp} (${verified.countryCode}) · Preparing browser`;
         const protoScheme = String(proxyCandidate.protocol || 'HTTP').toLowerCase();
         proxyLaunchConfig = {
           server: `${protoScheme === 'https' ? 'https' : (protoScheme === 'socks5' ? 'socks5' : 'http')}://${proxyCandidate.host}:${proxyCandidate.port}`,
@@ -547,6 +562,9 @@ class AutomationRunner {
       usedPresetIds.add(preset.id);
       tabEntry.deviceName = preset.name;
       const geom = resolveScreenGeometry(preset, seed);
+      tabEntry.viewportLabel = `${geom.viewportWidth}x${geom.viewportHeight}`;
+      tabEntry.timezone = tabEntry.timezone || region.timezone || 'America/New_York';
+      tabEntry.locale = tabEntry.locale || region.locale || 'en-US';
 
       const hasCoords = Number.isFinite(Number(region.lat)) && Number.isFinite(Number(region.lon));
       const geoJitterLat = ((seed % 200) - 100) * 0.0001;
@@ -608,7 +626,51 @@ class AutomationRunner {
       });
       await context.addInitScript(initJs);
       const page = await context.newPage();
-      session.liveTabs.set(tabEntry.id, { page, context, tabEntry, targetUrl, geom, region, verifiedIp });
+      const liveItem = {
+        page,
+        context,
+        tabEntry,
+        targetUrl,
+        geom,
+        region,
+        verifiedIp,
+        latestFrameDataUrl: '',
+        latestFrameAtMs: 0,
+        cdp: null,
+      };
+      session.liveTabs.set(tabEntry.id, liveItem);
+
+      page.on('response', (resp) => {
+        try {
+          const hdrs = resp.headers();
+          const len = Number((hdrs && hdrs['content-length']) || 0);
+          const addBytes = len > 0 ? len : 2048;
+          tabEntry.dataBytes = (tabEntry.dataBytes || 0) + addBytes;
+          session.dataBytes = (session.dataBytes || 0) + addBytes;
+        } catch {}
+      });
+
+      // Stream live compositor frames cleanly via Chromium CDP Page.startScreencast
+      try {
+        const cdp = await context.newCDPSession(page);
+        liveItem.cdp = cdp;
+        cdp.on('Page.screencastFrame', (ev) => {
+          if (ev && ev.data) {
+            liveItem.latestFrameDataUrl = `data:image/jpeg;base64,${ev.data}`;
+            liveItem.latestFrameAtMs = Date.now();
+          }
+          if (ev && ev.sessionId) {
+            cdp.send('Page.screencastFrameAck', { sessionId: ev.sessionId }).catch(() => {});
+          }
+        });
+        await cdp.send('Page.startScreencast', {
+          format: 'jpeg',
+          quality: 68,
+          maxWidth: 1000,
+          maxHeight: 720,
+          everyNthFrame: 2,
+        }).catch(() => {});
+      } catch {}
 
       const linksPlan = Array.isArray(linkEntries) && linkEntries.length
         ? linkEntries
@@ -761,6 +823,7 @@ class AutomationRunner {
       if (session.stopped) return;
       tabEntry.stepLabel = 'Scroll + Refresh: reloading';
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      session.refreshes += 1;
       this.store.incrementStats({ refreshes: 1 });
       await sleep(dwellScrollMs());
       await slowReadScrollToPercent(page, Math.round(randRange(50, 92)), speedMult, () => session.stopped);
@@ -936,6 +999,33 @@ class AutomationRunner {
     return { ok: true };
   }
 
+  async verifyAllSessionIps(sessionId) {
+    const s = this.sessions.get(sessionId);
+    if (!s) return { ok: false, count: 0 };
+    let checked = 0;
+    for (const item of s.liveTabs.values()) {
+      checked += 1;
+      try {
+        const res = await item.page.evaluate(async () => {
+          try {
+            const r = await fetch('https://api.ipify.org?format=json', { cache: 'no-store' });
+            const j = await r.json();
+            return j && j.ip ? String(j.ip) : '';
+          } catch {
+            return '';
+          }
+        }).catch(() => '');
+        if (res) {
+          item.tabEntry.exitIp = res;
+          item.verifiedIp = res;
+        }
+      } catch {}
+    }
+    this.pushSessionLog(s, `Verify All IPs checked ${checked} active tab(s)`);
+    this.emitUpdate(this.getPublicSnapshot());
+    return { ok: true, count: checked };
+  }
+
   async captureTabFrame(sessionId, tabId) {
     const s = this.sessions.get(sessionId);
     if (!s || s.stopped) return { ok: false, reason: 'stopped' };
@@ -946,9 +1036,8 @@ class AutomationRunner {
     if (!item || !item.page) {
       return { ok: false, reason: 'no_live_tab' };
     }
-    try {
-      const buf = await item.page.screenshot({ type: 'jpeg', quality: 72, timeout: 4000 });
-      item.tabEntry.currentUrl = item.page.url() || item.tabEntry.currentUrl;
+    if (item.latestFrameDataUrl && (Date.now() - item.latestFrameAtMs) < 3000) {
+      try { item.tabEntry.currentUrl = item.page.url() || item.tabEntry.currentUrl; } catch {}
       return {
         ok: true,
         sessionId,
@@ -956,9 +1045,36 @@ class AutomationRunner {
         url: item.tabEntry.currentUrl,
         viewportWidth: item.geom ? item.geom.viewportWidth : 412,
         viewportHeight: item.geom ? item.geom.viewportHeight : 800,
-        dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+        dataUrl: item.latestFrameDataUrl,
+      };
+    }
+    try {
+      const buf = await item.page.screenshot({ type: 'jpeg', quality: 72, timeout: 3500 });
+      item.tabEntry.currentUrl = item.page.url() || item.tabEntry.currentUrl;
+      const dataUrl = `data:image/jpeg;base64,${buf.toString('base64')}`;
+      item.latestFrameDataUrl = dataUrl;
+      item.latestFrameAtMs = Date.now();
+      return {
+        ok: true,
+        sessionId,
+        tabId: item.tabEntry.id,
+        url: item.tabEntry.currentUrl,
+        viewportWidth: item.geom ? item.geom.viewportWidth : 412,
+        viewportHeight: item.geom ? item.geom.viewportHeight : 800,
+        dataUrl,
       };
     } catch {
+      if (item.latestFrameDataUrl) {
+        return {
+          ok: true,
+          sessionId,
+          tabId: item.tabEntry.id,
+          url: item.tabEntry.currentUrl,
+          viewportWidth: item.geom ? item.geom.viewportWidth : 412,
+          viewportHeight: item.geom ? item.geom.viewportHeight : 800,
+          dataUrl: item.latestFrameDataUrl,
+        };
+      }
       return { ok: false, reason: 'capturing' };
     }
   }
@@ -1013,6 +1129,21 @@ class AutomationRunner {
     if (action === 'wheel') {
       const dy = Number(payload.deltaY || 240);
       await item.page.mouse.wheel(0, dy).catch(() => {});
+      return { ok: true };
+    }
+    if (action === 'resizeProfile') {
+      const mode = String(payload.mode || 'MOBILE').toUpperCase();
+      const nextSize = mode === 'DESKTOP'
+        ? { width: 1280, height: 760 }
+        : (mode === 'TABLET' ? { width: 800, height: 1120 } : { width: 394, height: 780 });
+      await item.page.setViewportSize(nextSize).catch(() => {});
+      if (item.geom) {
+        item.geom.viewportWidth = nextSize.width;
+        item.geom.viewportHeight = nextSize.height;
+      }
+      item.tabEntry.category = mode;
+      item.tabEntry.viewportLabel = `${nextSize.width}x${nextSize.height}`;
+      this.emitUpdate(this.getPublicSnapshot());
       return { ok: true };
     }
     if (action === 'close') {

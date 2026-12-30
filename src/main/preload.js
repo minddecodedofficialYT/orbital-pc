@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('orbitalApi', {
   addLiveTab: (sessionId) => ipcRenderer.invoke('orbital:addLiveTab', sessionId),
   refreshAllTabs: (sessionId) => ipcRenderer.invoke('orbital:refreshAllTabs', sessionId),
   rotateAllTabs: (sessionId) => ipcRenderer.invoke('orbital:rotateAllTabs', sessionId),
+  verifyAllSessionIps: (sessionId) => ipcRenderer.invoke('orbital:verifyAllSessionIps', sessionId),
   tabAction: (payload) => ipcRenderer.invoke('orbital:tabAction', payload),
   captureTabFrame: (payload) => ipcRenderer.invoke('orbital:captureTabFrame', payload),
   exportWorkspace: () => ipcRenderer.invoke('orbital:exportWorkspace'),

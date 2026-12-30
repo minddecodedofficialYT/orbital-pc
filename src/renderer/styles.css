@@ -231,6 +231,16 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); backgr
   width: 26px; height: 26px; border-radius: 50%; background: var(--grad); color: #fff;
   font-size: 12px; font-weight: 800; display: grid; place-items: center; flex-shrink: 0;
 }
+.run-report-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+@media (max-width: 720px) { .run-report-grid { grid-template-columns: repeat(2, 1fr); } }
+.run-tile { background: var(--card-inner); border: 1px solid var(--border); border-radius: 14px; padding: 9px 10px; text-align: center; }
+.run-tile-val { font-size: 17px; font-weight: 800; color: var(--primary); }
+.run-tile-lbl { font-size: 11px; color: var(--muted); }
+.step-banner-pill {
+  background: #fce4f3; border: 1px solid #e58bc5; color: #9c1f74;
+  border-radius: 12px; padding: 8px 12px; font-size: 12.5px; font-weight: 700;
+  display: flex; align-items: center; gap: 8px;
+}
 .live-browser-shell { display: flex; flex-direction: column; gap: 10px; }
 .live-browser-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .live-viewport-frame {

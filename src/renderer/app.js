@@ -647,8 +647,10 @@
       ? `Browser Ready: ${browser.label}`
       : 'No Chrome/Chromium found';
     $('home-browser-detail').textContent = browser.found
-      ? `Using ${browser.label} (${browser.path})`
-      : 'No bundled or system Chromium found. Click "Verify / Install Chromium".';
+      ? `Ready: ${browser.label} — isolated Chromium is built-in (no USB, Shizuku, or extra download needed).`
+      : 'No bundled or system Chromium found. Click "Install Chromium".';
+    $('home-engine-ready-badge').classList.toggle('hidden', !browser.found);
+    $('btn-install-chromium').classList.toggle('hidden', Boolean(browser.found));
 
     const liveSessions = (runtime.sessions || []).filter((s) => s.status === 'RUNNING');
     $('nav-sessions-badge').textContent = String(liveSessions.length);
@@ -791,11 +793,27 @@
     return [];
   }
 
+  function formatBytesShort(bytes) {
+    const b = Number(bytes || 0);
+    if (b < 1024) return `${b} B`;
+    const kb = b / 1024;
+    if (kb < 1024) return `${Math.round(kb)} KB`;
+    return `${(kb / 1024).toFixed(1)} MB`;
+  }
+
+  function formatRuntimeMmSs(startedAtMs) {
+    const sec = Math.max(0, Math.floor((Date.now() - Number(startedAtMs || Date.now())) / 1000));
+    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+    const ss = String(sec % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+
   function renderSessionsScreen() {
     const sessions = (appData && appData.runtime && appData.runtime.sessions) || [];
     const el = $('sessions-container');
     const viewerCard = $('live-viewer-card');
     const logsWrap = $('tech-logs-wrap');
+    const ramPct = (appData && appData.systemInfo && appData.systemInfo.ramUsedPct) || 0;
 
     if (!sessions.length) {
       activeSessionId = null;
@@ -839,23 +857,40 @@
           <div class="row-gap">
             ${curSes.status === 'RUNNING' ? `
               <button class="btn-gradient sm btn-ses-add-tab" data-sid="${escapeHtml(curSes.id)}">+ Add Tab</button>
-              <button class="btn-soft sm btn-ses-rotate" data-sid="${escapeHtml(curSes.id)}">Rotate All</button>
-              <button class="btn-soft sm btn-ses-refresh" data-sid="${escapeHtml(curSes.id)}">Refresh All</button>
+              <button class="btn-soft sm btn-ses-privacy" data-sid="${escapeHtml(curSes.id)}">Privacy Check</button>
+              <button class="btn-soft sm btn-ses-netdiag" data-sid="${escapeHtml(curSes.id)}">Net Diag</button>
+              <button class="btn-soft sm btn-ses-mixsheet" data-sid="${escapeHtml(curSes.id)}">Mix Sheet</button>
               <button class="btn-soft sm btn-stop-ses" data-sid="${escapeHtml(curSes.id)}">Stop</button>
             ` : ''}
             <button class="btn-danger sm btn-del-ses" data-sid="${escapeHtml(curSes.id)}">Delete Session</button>
           </div>
         </div>
 
-        <div class="stats-grid small-mt" style="margin-bottom:10px;">
-          <div class="card stat-card"><div class="stat-val">${curSes.tabsOpened}</div><div class="stat-lbl">Tabs Opened</div></div>
-          <div class="card stat-card"><div class="stat-val">${curSes.cycles}</div><div class="stat-lbl">Cycles</div></div>
-          <div class="card stat-card"><div class="stat-val">${curSes.scrolls}</div><div class="stat-lbl">Scrolls</div></div>
-          <div class="card stat-card"><div class="stat-val">${curSes.clicks}</div><div class="stat-lbl">Clicks</div></div>
+        <div class="run-report-grid">
+          <div class="run-tile"><div class="run-tile-val">${tabs.length}</div><div class="run-tile-lbl">Tabs</div></div>
+          <div class="run-tile"><div class="run-tile-val">${curSes.refreshes || 0}</div><div class="run-tile-lbl">Refreshes</div></div>
+          <div class="run-tile"><div class="run-tile-val">${curSes.scrolls}</div><div class="run-tile-lbl">Scrolls</div></div>
+          <div class="run-tile"><div class="run-tile-val">${curSes.clicks}</div><div class="run-tile-lbl">Clicks</div></div>
+          <div class="run-tile"><div class="run-tile-val" id="live-ses-runtime">${formatRuntimeMmSs(curSes.startedAtMs)}</div><div class="run-tile-lbl">Runtime</div></div>
+          <div class="run-tile"><div class="run-tile-val">${formatBytesShort(curSes.dataBytes)}</div><div class="run-tile-lbl">Data</div></div>
+          <div class="run-tile"><div class="run-tile-val">${curSes.errors}</div><div class="run-tile-lbl">Errors</div></div>
+          <div class="run-tile"><div class="run-tile-val">${ramPct}%</div><div class="run-tile-lbl">RAM</div></div>
+          <div class="run-tile"><div class="run-tile-val">${curSes.cycles}</div><div class="run-tile-lbl">Cycles</div></div>
+          <div class="run-tile"><div class="run-tile-val">${curSes.tabsOpened}</div><div class="run-tile-lbl">Total Tabs</div></div>
+          <div class="run-tile"><div class="run-tile-val">${curSes.tabCap || 6}</div><div class="run-tile-lbl">Live Cap</div></div>
+          <div class="run-tile"><div class="run-tile-val" style="font-size:13px;">${escapeHtml(curSes.mode || 'WORKFLOW')}</div><div class="run-tile-lbl">Mode</div></div>
         </div>
 
-        <div class="muted" style="margin-bottom:6px;"><strong>Click any Tab Card below to see its live screen:</strong></div>
-        <div class="tab-strip-row">
+        ${curSes.status === 'RUNNING' ? `
+          <div class="row-gap small-mt" style="background:var(--card-inner);padding:9px 12px;border-radius:14px;border:1px solid var(--border);">
+            <strong style="font-size:12.5px;margin-right:auto;">Global Multi-Tab Controls (${tabs.length} tabs)</strong>
+            <button class="btn-soft sm btn-ses-verifyips" data-sid="${escapeHtml(curSes.id)}">Verify All IPs</button>
+            <button class="btn-soft sm btn-ses-rotate" data-sid="${escapeHtml(curSes.id)}">Rotate All</button>
+            <button class="btn-soft sm btn-ses-refresh" data-sid="${escapeHtml(curSes.id)}">Refresh All</button>
+          </div>
+        ` : ''}
+
+        <div class="tab-strip-row small-mt">
           ${tabs.map((t, idx) => `
             <div class="tab-strip-card ${curTab && t.id === curTab.id ? 'active' : ''}" data-tid="${escapeHtml(t.id)}">
               <div class="row-gap" style="justify-content:space-between;flex-wrap:nowrap;">
@@ -863,11 +898,13 @@
                   <div class="tab-num-circle">${idx + 1}</div>
                   <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t.title)}</strong>
                 </div>
-                <span class="badge ${t.status === 'Error' ? 'red' : (String(t.status).includes('Done') ? '' : 'green')}">${escapeHtml(t.status)}</span>
+                <span class="badge">${formatBytesShort(t.dataBytes)}</span>
               </div>
-              <div class="muted">Device: ${escapeHtml(t.deviceName || 'Preparing...')}</div>
-              <div class="muted">Exit IP: ${escapeHtml(t.exitIp)} ${t.country ? `(${escapeHtml(t.country)})` : ''}</div>
-              <div class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t.stepLabel)}</div>
+              <div class="muted">${escapeHtml(t.viewportLabel || t.category)} · ${escapeHtml(t.proxyLabel || 'DIRECT')}</div>
+              <div class="muted">Device: ${escapeHtml(t.deviceName || 'Selecting preset...')}</div>
+              <div class="muted">Exit IP: <strong>${escapeHtml(t.exitIp)}</strong> ${t.country ? `· ${escapeHtml(t.country)}` : ''}</div>
+              <div class="muted">${escapeHtml(t.timezone || '-')} · ${escapeHtml(t.locale || '-')}</div>
+              <div style="color:var(--primary);font-weight:700;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t.stepLabel)}</div>
             </div>
           `).join('')}
         </div>
@@ -896,6 +933,42 @@
         catch (e) { showToast(e.message || 'Failed to add tab'); }
       };
     });
+    el.querySelectorAll('.btn-ses-verifyips').forEach((b) => {
+      b.onclick = async () => {
+        showToast('Verifying exit IP on active tabs...');
+        const r = await api.verifyAllSessionIps(b.dataset.sid);
+        showToast(`Verified ${r.count} active tab(s)`);
+      };
+    });
+    el.querySelectorAll('.btn-ses-privacy').forEach((b) => b.onclick = () => runLiveViewerAction('inspect'));
+    el.querySelectorAll('.btn-ses-netdiag').forEach((b) => {
+      b.onclick = () => {
+        const items = [
+          ['Session Status', curSes.status],
+          ['Routing Summary', curTab ? curTab.proxyLabel : 'DIRECT'],
+          ['Verified Exit IP', curTab ? `${curTab.exitIp} (${curTab.country || '-'})` : '-'],
+          ['DNS & WebRTC Policy', 'disable_non_proxied_udp + AsyncDns OFF'],
+          ['Timezone / Locale', curTab ? `${curTab.timezone} · ${curTab.locale}` : '-'],
+          ['Total Session Data', formatBytesShort(curSes.dataBytes)],
+        ];
+        $('env-check-grid').innerHTML = items.map(([k, v]) => `
+          <div class="env-cell"><strong style="color:var(--primary);">${escapeHtml(k)}</strong><div>${escapeHtml(v)}</div></div>
+        `).join('');
+        openModal('modal-env-check');
+      };
+    });
+    el.querySelectorAll('.btn-ses-mixsheet').forEach((b) => {
+      b.onclick = () => {
+        const items = tabs.map((t, i) => [
+          `Tab ${i + 1} (${t.country || '-'})`,
+          `${t.deviceName || 'Preset'} · ${t.exitIp} · ${t.status}`,
+        ]);
+        $('env-check-grid').innerHTML = items.map(([k, v]) => `
+          <div class="env-cell"><strong style="color:var(--primary);">${escapeHtml(k)}</strong><div>${escapeHtml(v)}</div></div>
+        `).join('');
+        openModal('modal-env-check');
+      };
+    });
     el.querySelectorAll('.btn-ses-rotate').forEach((b) => { b.onclick = () => api.rotateAllTabs(b.dataset.sid); });
     el.querySelectorAll('.btn-ses-refresh').forEach((b) => { b.onclick = () => api.refreshAllTabs(b.dataset.sid); });
     el.querySelectorAll('.btn-stop-ses').forEach((b) => { b.onclick = () => api.stopSession(b.dataset.sid); });
@@ -905,8 +978,14 @@
     if (curTab) {
       viewerCard.classList.remove('hidden');
       const tabIdx = Math.max(0, tabs.findIndex((x) => x.id === curTab.id)) + 1;
-      $('live-viewer-title').textContent = `Tab ${tabIdx} Live Screen · ${curTab.deviceName || 'Loading profile'}`;
-      $('live-viewer-subtitle').textContent = `IP: ${curTab.exitIp} (${curTab.country || '-'}) · Status: ${curTab.status} · ${curTab.stepLabel}`;
+      $('live-viewer-title').textContent = `Tab ${tabIdx} · ${curTab.viewportLabel || curTab.category} · Identity: ${curTab.deviceName || 'Preparing'}`;
+      $('live-viewer-subtitle').textContent = `${curTab.proxyLabel || 'DIRECT'} · Exit IP: ${curTab.exitIp} (${curTab.country || '-'}) · ${curTab.timezone || '-'} · ${curTab.locale || '-'}`;
+      $('live-step-banner').textContent = `▶ ${curTab.status}: ${curTab.stepLabel || 'Running'}`;
+
+      document.querySelectorAll('.btn-vp-mode').forEach((btn) => {
+        btn.classList.toggle('active', String(curTab.category || '').toUpperCase() === btn.dataset.vpmode);
+      });
+
       const urlInp = $('live-tab-url-input');
       if (document.activeElement !== urlInp && curTab.currentUrl && curTab.currentUrl !== lastPreviewUrlSync) {
         urlInp.value = curTab.currentUrl;
@@ -961,8 +1040,16 @@
   function startLiveScreenLoop() {
     stopLiveScreenLoop();
     previewPollingTimer = setInterval(() => {
-      if (activeNavTab === 'sessions') requestLiveFrameNow();
-    }, 850);
+      if (activeNavTab === 'sessions') {
+        const sessions = (appData && appData.runtime && appData.runtime.sessions) || [];
+        const curSes = sessions.find((s) => s.id === activeSessionId);
+        const rtEl = $('live-ses-runtime');
+        if (rtEl && curSes && curSes.status === 'RUNNING') {
+          rtEl.textContent = formatRuntimeMmSs(curSes.startedAtMs);
+        }
+        requestLiveFrameNow();
+      }
+    }, 600);
   }
 
   function stopLiveScreenLoop() {
@@ -1627,6 +1714,9 @@
   $('btn-live-popout').onclick = () => runLiveViewerAction('front');
   $('btn-live-inspect').onclick = () => runLiveViewerAction('inspect');
   $('btn-live-close').onclick = () => runLiveViewerAction('close');
+  document.querySelectorAll('.btn-vp-mode').forEach((btn) => {
+    btn.onclick = () => runLiveViewerAction('resizeProfile', { mode: btn.dataset.vpmode });
+  });
   $('btn-live-go').onclick = () => runLiveViewerAction('goto', { url: $('live-tab-url-input').value });
   $('live-tab-url-input').onkeydown = (e) => {
     if (e.key === 'Enter') runLiveViewerAction('goto', { url: $('live-tab-url-input').value });
