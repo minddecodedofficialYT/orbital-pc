@@ -3,12 +3,47 @@
 
   const api = window.orbitalApi;
   let appData = null;
+
+  // Navigation & Proxy state
   let activeProxySection = 'MY_PROXY';
   let activeMyFilter = 'MY_ROTATING';
   let activeFreeFilter = 'ACTIVE';
   let selectedSingleProxyId = null;
   let routingMode = 'AUTO'; // AUTO | DIRECT
+
+  // Automation state (Android parity)
+  const AUTOMATION_MODES = [
+    { id: 'SCROLL_REFRESH', label: 'Scroll + Refresh', caption: 'Scroll & reload' },
+    { id: 'DEEP_READER', label: 'Deep Reader', caption: 'Walk full page' },
+    { id: 'TAB_SWITCH', label: 'Tab Switch', caption: 'Rotate active tabs' },
+    { id: 'SMART_BROWSE', label: 'Smart Browse', caption: 'Click links & browse' },
+    { id: 'WORKFLOW', label: 'Workflow', caption: 'Click, fill & extract' },
+    { id: 'CUSTOM_JS', label: 'Custom JS', caption: 'Execute custom script' },
+  ];
+  const SEARCH_ENGINES = ['Google', 'Bing', 'DuckDuckGo', 'Yahoo', 'Brave', 'Startpage'];
+  const SOCIAL_PLATFORMS = ['Facebook', 'Instagram', 'X', 'Reddit', 'Pinterest', 'Telegram', 'YouTube', 'LinkedIn'];
+  const REPEAT_DAYS = [
+    ['Mon', 1], ['Tue', 2], ['Wed', 4], ['Thu', 8], ['Fri', 16], ['Sat', 32], ['Sun', 64],
+  ];
+
+  let selectedMode = 'WORKFLOW';
+  let selectedPresetId = 'ADS_WALA';
+  let selectedCustomWorkflowId = null;
   let editingSteps = [];
+  let linkRows = [{ url: '', workflowKey: null }];
+
+  // Organic modal draft state
+  let organicDraft = null;
+  let organicTarget = 'GLOBAL'; // GLOBAL | SCHEDULE
+
+  // Schedule editor modal draft state
+  let editingScheduleId = null;
+  let schLinkRows = [{ url: '', workflowKey: null }];
+  let schRepeatMask = 0; // 0 = Once/Daily depending on schOnce
+  let schIsOnce = false;
+  let schOrganicDraft = null;
+  let bulkLinksTarget = 'AUTO'; // AUTO | SCHEDULE
+
   let toastTimer = null;
 
   function $(id) { return document.getElementById(id); }
@@ -18,7 +53,7 @@
     el.textContent = msg;
     el.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 3400);
   }
 
   function escapeHtml(s) {
@@ -32,79 +67,394 @@
   function switchTab(tabName) {
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
+    if (tabName === 'reports') renderOrganicAnalytics();
   }
 
   function openModal(id) { $(id).classList.remove('hidden'); }
   function closeModal(id) { $(id).classList.add('hidden'); }
 
-  function populatePresetsDropdown() {
+  function buildWorkflowOptionsHtml(selectedKey) {
+    let html = `<option value="">Use Global Mode</option>`;
+    if (appData && appData.workflowPresets) {
+      for (const k of Object.keys(appData.workflowPresets)) {
+        const p = appData.workflowPresets[k];
+        html += `<option value="${escapeHtml(p.id)}" ${selectedKey === p.id ? 'selected' : ''}>${escapeHtml(p.label)} (${p.steps.length})</option>`;
+      }
+    }
+    for (const cw of (appData && appData.state.customWorkflows) || []) {
+      const key = `custom:${cw.id}`;
+      html += `<option value="${escapeHtml(key)}" ${selectedKey === key ? 'selected' : ''}>[My] ${escapeHtml(cw.name)} (${cw.steps.length})</option>`;
+    }
+    return html;
+  }
+
+  // ==================== LINK ROWS (NEW AUTOMATION + SCHEDULE) ====================
+  function renderLinkRows(containerId, rows, countBadgeId, onChange) {
+    const wrap = $(containerId);
+    if (countBadgeId && $(countBadgeId)) $(countBadgeId).textContent = String(rows.length);
+    wrap.innerHTML = rows.map((row, idx) => `
+      <div class="link-row-box">
+        <div class="link-row-top">
+          <input type="text" class="lr-url" data-idx="${idx}" placeholder="Link ${idx + 1}: https://example.com/article" value="${escapeHtml(row.url)}" style="flex:1.4" />
+          <select class="lr-wf" data-idx="${idx}" style="flex:1">
+            ${buildWorkflowOptionsHtml(row.workflowKey)}
+          </select>
+          ${rows.length > 1 ? `<button class="btn-danger sm lr-del" data-idx="${idx}">Remove</button>` : ''}
+        </div>
+      </div>
+    `).join('');
+
+    wrap.querySelectorAll('.lr-url').forEach((inp) => {
+      inp.oninput = () => {
+        rows[Number(inp.dataset.idx)].url = inp.value;
+      };
+    });
+    wrap.querySelectorAll('.lr-wf').forEach((sel) => {
+      sel.onchange = () => {
+        rows[Number(sel.dataset.idx)].workflowKey = sel.value || null;
+        if (onChange) onChange();
+      };
+    });
+    wrap.querySelectorAll('.lr-del').forEach((btn) => {
+      btn.onclick = () => {
+        rows.splice(Number(btn.dataset.idx), 1);
+        renderLinkRows(containerId, rows, countBadgeId, onChange);
+      };
+    });
+  }
+
+  // ==================== 6 MODES & AUTO AGENT FLOW ====================
+  function renderModesAndWorkflows() {
+    const grid = $('auto-mode-grid');
+    grid.innerHTML = AUTOMATION_MODES.map((m) => `
+      <button class="mode-card ${selectedMode === m.id ? 'active' : ''}" data-mode="${m.id}">
+        <div class="mode-card-title">${escapeHtml(m.label)}</div>
+        <div class="mode-card-cap">${escapeHtml(m.caption)}</div>
+      </button>
+    `).join('');
+
+    grid.querySelectorAll('.mode-card').forEach((btn) => {
+      btn.onclick = () => {
+        selectedMode = btn.dataset.mode;
+        renderModesAndWorkflows();
+      };
+    });
+
+    const curModeObj = AUTOMATION_MODES.find((m) => m.id === selectedMode) || AUTOMATION_MODES[4];
+    $('auto-mode-caption').textContent = curModeObj.label;
+    $('auto-workflow-panel').classList.toggle('hidden', selectedMode !== 'WORKFLOW');
+    $('auto-custom-js-wrap').classList.toggle('hidden', selectedMode !== 'CUSTOM_JS');
+
     if (!appData) return;
-    const sel = $('auto-preset');
-    const prev = sel.value || 'ADS_WALA';
-    sel.innerHTML = '';
+    const strip = $('auto-preset-cards');
+    const presets = Object.values(appData.workflowPresets || {});
+    strip.innerHTML = presets.map((p) => {
+      const act = !selectedCustomWorkflowId && selectedPresetId === p.id;
+      return `
+        <button class="preset-card ${act ? 'active' : ''}" data-pid="${escapeHtml(p.id)}">
+          <div class="preset-card-name">${escapeHtml(p.label)}</div>
+          <div class="preset-card-sub">${p.steps.length} steps</div>
+        </button>
+      `;
+    }).join('');
 
-    for (const key of Object.keys(appData.workflowPresets)) {
-      const p = appData.workflowPresets[key];
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      opt.textContent = `${p.label} (${p.steps.length} steps)`;
-      sel.appendChild(opt);
+    strip.querySelectorAll('.preset-card').forEach((b) => {
+      b.onclick = () => {
+        selectedCustomWorkflowId = null;
+        selectedPresetId = b.dataset.pid;
+        syncSelectedPresetSteps();
+        renderModesAndWorkflows();
+      };
+    });
+
+    const customList = appData.state.customWorkflows || [];
+    const myWrap = $('my-workflows-wrap');
+    if (customList.length) {
+      myWrap.innerHTML = `
+        <div class="muted" style="margin-bottom:5px;"><strong>My Workflows (${customList.length})</strong></div>
+        <div class="col-stack">
+          ${customList.map((cw) => {
+            const act = selectedCustomWorkflowId === cw.id;
+            return `
+              <div class="step-row ${act ? 'selected' : ''}" style="${act ? 'border-color:var(--primary);background:#fff0f8;' : ''}">
+                <div style="cursor:pointer;flex:1" class="cw-select" data-cwid="${escapeHtml(cw.id)}">
+                  <strong>${escapeHtml(cw.name)}</strong> · <span class="muted">${cw.steps.length} steps</span>
+                </div>
+                <div class="row-gap">
+                  <button class="btn-soft sm cw-edit" data-cwid="${escapeHtml(cw.id)}">Edit</button>
+                  <button class="btn-danger sm cw-del" data-cwid="${escapeHtml(cw.id)}">Delete</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+      myWrap.querySelectorAll('.cw-select').forEach((el) => {
+        el.onclick = () => {
+          selectedCustomWorkflowId = el.dataset.cwid;
+          syncSelectedPresetSteps();
+          renderModesAndWorkflows();
+        };
+      });
+      myWrap.querySelectorAll('.cw-edit').forEach((el) => {
+        el.onclick = () => {
+          selectedCustomWorkflowId = el.dataset.cwid;
+          syncSelectedPresetSteps();
+          renderStepsModal();
+          openModal('modal-steps');
+        };
+      });
+      myWrap.querySelectorAll('.cw-del').forEach((el) => {
+        el.onclick = async () => {
+          if (selectedCustomWorkflowId === el.dataset.cwid) selectedCustomWorkflowId = null;
+          await api.deleteCustomWorkflow(el.dataset.cwid);
+          showToast('Custom workflow deleted');
+        };
+      });
+    } else {
+      myWrap.innerHTML = '';
     }
-
-    for (const cw of appData.state.customWorkflows || []) {
-      const opt = document.createElement('option');
-      opt.value = `CUSTOM:${cw.id}`;
-      opt.textContent = `[My] ${cw.name} (${cw.steps.length} steps)`;
-      sel.appendChild(opt);
-    }
-
-    sel.value = prev && Array.from(sel.options).some((o) => o.value === prev) ? prev : 'ADS_WALA';
-    syncSelectedPresetSteps();
   }
 
   function syncSelectedPresetSteps() {
     if (!appData) return;
-    const val = $('auto-preset').value || 'ADS_WALA';
-    if (val.startsWith('CUSTOM:')) {
-      const id = val.slice(7);
-      const cw = (appData.state.customWorkflows || []).find((x) => x.id === id);
-      editingSteps = cw ? cw.steps.map((s) => ({ ...s })) : [];
-      $('auto-preset-summary').textContent = `Custom Workflow · ${editingSteps.length} steps`;
-    } else {
-      const preset = appData.workflowPresets[val] || appData.workflowPresets.ADS_WALA;
-      editingSteps = preset.steps.map((s) => ({ ...s }));
-      $('auto-preset-summary').textContent = preset.summary;
+    if (selectedCustomWorkflowId) {
+      const cw = (appData.state.customWorkflows || []).find((x) => x.id === selectedCustomWorkflowId);
+      if (cw) {
+        editingSteps = cw.steps.map((s) => ({ ...s }));
+        $('auto-preset-summary').textContent = `Custom Workflow: ${cw.name} · ${editingSteps.length} steps`;
+        $('steps-count').textContent = String(editingSteps.length);
+        return;
+      }
+      selectedCustomWorkflowId = null;
     }
+    const preset = appData.workflowPresets[selectedPresetId] || appData.workflowPresets.ADS_WALA;
+    editingSteps = preset.steps.map((s) => ({ ...s }));
+    $('auto-preset-summary').textContent = preset.summary;
     $('steps-count').textContent = String(editingSteps.length);
   }
 
+  // ==================== ORGANIC CARD & SETTINGS MODAL ====================
+  function renderOrganicCard(org) {
+    const enabled = Boolean(org.enabled);
+    $('org-enabled').checked = enabled;
+    const s = Number(org.mixSearchPct ?? 50);
+    const soc = Number(org.mixSocialPct ?? 30);
+    const d = Number(org.mixDirectPct ?? 20);
+    $('organic-summary-text').textContent = enabled
+      ? `${org.sourceMode || 'MIX'} pre-step · Speed ${Number(org.speedMultiplier || 1).toFixed(1)}x · ${(org.keywords || []).length} keywords`
+      : 'Disabled (opens target directly)';
+
+    const chips = [
+      { id: 'MIX', label: `Mix (${s}/${soc}/${d})` },
+      { id: 'SEARCH', label: 'Search' },
+      { id: 'SOCIAL', label: 'Social' },
+      { id: 'DIRECT', label: 'Direct' },
+    ];
+    $('org-source-chips').innerHTML = chips.map((c) => `
+      <button class="sel-chip ${enabled && org.sourceMode === c.id ? 'active' : ''}" data-orgsrc="${c.id}">${escapeHtml(c.label)}</button>
+    `).join('');
+
+    $('org-source-chips').querySelectorAll('.sel-chip').forEach((btn) => {
+      btn.onclick = async () => {
+        const next = { ...(appData.state.organicConfig || {}), enabled: true, sourceMode: btn.dataset.orgsrc };
+        await api.updateOrganicConfig(next);
+      };
+    });
+
+    if (enabled) {
+      const engCnt = (org.searchEngines || SEARCH_ENGINES).length;
+      const socCnt = (org.socialPlatforms || SOCIAL_PLATFORMS).length;
+      $('org-pills-row').innerHTML = `
+        <span class="badge green">Geo-Lock ${org.geoLockEnabled ? 'ON' : 'OFF'}</span>
+        <span class="badge">${engCnt} engines · ${socCnt} social · ${Number(org.speedMultiplier || 1).toFixed(2)}x</span>
+        <span class="badge">${(org.keywords || []).length} keywords · ${(org.ownSocialUrls || []).length} own social URLs</span>
+      `;
+    } else {
+      $('org-pills-row').innerHTML = '';
+    }
+  }
+
+  function openOrganicSettingsModal(target = 'GLOBAL', initialCfg = null) {
+    organicTarget = target;
+    const base = initialCfg || (appData && appData.state.organicConfig) || {};
+    organicDraft = JSON.parse(JSON.stringify({
+      enabled: false,
+      sourceMode: 'MIX',
+      mixSearchPct: 50,
+      mixSocialPct: 30,
+      mixDirectPct: 20,
+      searchEngines: [...SEARCH_ENGINES],
+      keywords: [],
+      socialPlatforms: [...SOCIAL_PLATFORMS],
+      ownSocialUrls: [],
+      entryVariant: 'RANDOM',
+      homepageFirstChancePct: 25,
+      speedMultiplier: 1.0,
+      returningVisitorChancePct: 25,
+      internalLinkClickChancePct: 35,
+      bounceRatePct: 35,
+      outboundShimEnabled: true,
+      utmTaggingEnabled: false,
+      dayNightScheduleEnabled: false,
+      burstModeEnabled: false,
+      zeroGapsGuardEnabled: true,
+      geoLockEnabled: false,
+      realInputEnabled: true,
+      ...base,
+    }));
+    syncOrganicModalUi();
+    openModal('modal-organic-settings');
+  }
+
+  function syncOrganicModalUi() {
+    const d = organicDraft;
+    $('org-w-search').value = String(d.mixSearchPct ?? 50);
+    $('org-w-social').value = String(d.mixSocialPct ?? 30);
+    $('org-w-direct').value = String(d.mixDirectPct ?? 20);
+    $('org-entry-variant').value = d.entryVariant || 'RANDOM';
+    $('org-modal-source-mode').value = d.sourceMode || 'MIX';
+
+    $('org-sl-hp').value = String(d.homepageFirstChancePct ?? 25);
+    $('lbl-org-hp').textContent = `${$('org-sl-hp').value}%`;
+    $('org-sl-speed').value = String(d.speedMultiplier ?? 1.0);
+    $('lbl-org-speed').textContent = `${Number($('org-sl-speed').value).toFixed(2)}x`;
+    $('org-sl-ret').value = String(d.returningVisitorChancePct ?? 25);
+    $('lbl-org-ret').textContent = `${$('org-sl-ret').value}%`;
+    $('org-sl-int').value = String(d.internalLinkClickChancePct ?? 35);
+    $('lbl-org-int').textContent = `${$('org-sl-int').value}%`;
+    $('org-sl-bounce').value = String(d.bounceRatePct ?? 35);
+    $('lbl-org-bounce').textContent = `${$('org-sl-bounce').value}%`;
+
+    $('org-sw-shim').checked = d.outboundShimEnabled !== false;
+    $('org-sw-utm').checked = Boolean(d.utmTaggingEnabled);
+    $('org-sw-daynight').checked = Boolean(d.dayNightScheduleEnabled);
+    $('org-sw-burst').checked = Boolean(d.burstModeEnabled);
+    $('org-sw-zerogaps').checked = d.zeroGapsGuardEnabled !== false;
+    $('org-sw-geolock').checked = Boolean(d.geoLockEnabled);
+    $('org-sw-realinput').checked = d.realInputEnabled !== false;
+
+    const engSet = new Set(d.searchEngines || SEARCH_ENGINES);
+    $('org-engines-chips').innerHTML = SEARCH_ENGINES.map((e) => `
+      <button class="sel-chip ${engSet.has(e) ? 'active' : ''}" data-eng="${e}">${engSet.has(e) ? '✓ ' : ''}${e}</button>
+    `).join('');
+    $('org-engines-chips').querySelectorAll('.sel-chip').forEach((btn) => {
+      btn.onclick = () => {
+        const e = btn.dataset.eng;
+        if (engSet.has(e)) {
+          if (engSet.size > 1) engSet.delete(e);
+        } else {
+          engSet.add(e);
+        }
+        d.searchEngines = Array.from(engSet);
+        syncOrganicModalUi();
+      };
+    });
+
+    const socSet = new Set(d.socialPlatforms || SOCIAL_PLATFORMS);
+    $('org-social-chips').innerHTML = SOCIAL_PLATFORMS.map((s) => `
+      <button class="sel-chip ${socSet.has(s) ? 'active' : ''}" data-soc="${s}">${socSet.has(s) ? '✓ ' : ''}${s}</button>
+    `).join('');
+    $('org-social-chips').querySelectorAll('.sel-chip').forEach((btn) => {
+      btn.onclick = () => {
+        const s = btn.dataset.soc;
+        if (socSet.has(s)) {
+          if (socSet.size > 1) socSet.delete(s);
+        } else {
+          socSet.add(s);
+        }
+        d.socialPlatforms = Array.from(socSet);
+        syncOrganicModalUi();
+      };
+    });
+
+    $('org-keywords-chips').innerHTML = (d.keywords || []).map((kw, idx) => `
+      <span class="kw-chip">${escapeHtml(kw)} <button class="kw-rm" data-idx="${idx}">×</button></span>
+    `).join('');
+    $('org-keywords-chips').querySelectorAll('.kw-rm').forEach((b) => {
+      b.onclick = () => {
+        d.keywords.splice(Number(b.dataset.idx), 1);
+        syncOrganicModalUi();
+      };
+    });
+
+    $('org-own-urls-list').innerHTML = (d.ownSocialUrls || []).map((u, idx) => `
+      <div class="step-row">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(u)}</span>
+        <button class="btn-danger sm own-rm" data-idx="${idx}">Remove</button>
+      </div>
+    `).join('');
+    $('org-own-urls-list').querySelectorAll('.own-rm').forEach((b) => {
+      b.onclick = () => {
+        d.ownSocialUrls.splice(Number(b.dataset.idx), 1);
+        syncOrganicModalUi();
+      };
+    });
+  }
+
+  function readOrganicDraftInputs() {
+    organicDraft.mixSearchPct = Number($('org-w-search').value || 50);
+    organicDraft.mixSocialPct = Number($('org-w-social').value || 30);
+    organicDraft.mixDirectPct = Number($('org-w-direct').value || 20);
+    organicDraft.entryVariant = $('org-entry-variant').value;
+    organicDraft.sourceMode = $('org-modal-source-mode').value;
+    organicDraft.homepageFirstChancePct = Number($('org-sl-hp').value || 25);
+    organicDraft.speedMultiplier = Number($('org-sl-speed').value || 1.0);
+    organicDraft.returningVisitorChancePct = Number($('org-sl-ret').value || 25);
+    organicDraft.internalLinkClickChancePct = Number($('org-sl-int').value || 35);
+    organicDraft.bounceRatePct = Number($('org-sl-bounce').value || 35);
+    organicDraft.outboundShimEnabled = $('org-sw-shim').checked;
+    organicDraft.utmTaggingEnabled = $('org-sw-utm').checked;
+    organicDraft.dayNightScheduleEnabled = $('org-sw-daynight').checked;
+    organicDraft.burstModeEnabled = $('org-sw-burst').checked;
+    organicDraft.zeroGapsGuardEnabled = $('org-sw-zerogaps').checked;
+    organicDraft.geoLockEnabled = $('org-sw-geolock').checked;
+    organicDraft.realInputEnabled = $('org-sw-realinput').checked;
+    return organicDraft;
+  }
+
+  // ==================== AUTOMATION SPEC BUILDER ====================
   function buildCurrentAutomationSpec() {
     const allowedOtherFolders = [];
     document.querySelectorAll('.other-folder-tick').forEach((chk) => {
       if (chk.checked) allowedOtherFolders.push(chk.value);
     });
-    const kws = String($('org-keywords').value || '')
-      .split(',')
-      .map((x) => x.trim())
-      .filter(Boolean);
+    const cleanLinks = linkRows
+      .map((r) => ({ url: String(r.url || '').trim(), workflowKey: r.workflowKey || null }))
+      .filter((r) => r.url);
 
     return {
-      urlsText: $('auto-urls').value,
-      mode: $('auto-mode').value,
-      workflowPresetId: $('auto-preset').value.startsWith('CUSTOM:') ? 'CUSTOM' : $('auto-preset').value,
+      linkEntries: cleanLinks,
+      urlsText: cleanLinks.map((r) => r.url).join('\n'),
+      mode: selectedMode,
+      workflowPresetId: selectedCustomWorkflowId ? `CUSTOM:${selectedCustomWorkflowId}` : selectedPresetId,
       customSteps: editingSteps,
       customJs: $('auto-custom-js').value,
-      tabCount: Number($('auto-tabs').value || 2),
+      tabCount: Number($('auto-tabs').value || 3),
+      tabMin: Number($('auto-tab-min').value || 2),
+      tabMax: Number($('auto-tab-max').value || 6),
+      gapMinMin: Number($('auto-gap-min').value || 2),
+      gapMaxMin: Number($('auto-gap-max').value || 6),
+      autoMode: $('auto-loop-mode').checked,
+      autoCycles: Number($('auto-cycles').value || 5),
+      autoRestartCycle: $('auto-restart-cycle').checked,
+      runWindowMode: $('auto-run-window').value,
+      durationMinutes: Number($('auto-duration-mins').value || 60),
+      windowStartTime: $('auto-win-start').value.trim() || '10:00',
+      windowEndTime: $('auto-win-end').value.trim() || '14:00',
       deviceMix: $('auto-device-mix').value,
       visibleBrowser: $('auto-visible-browser').checked,
-      autoMode: $('auto-loop-mode').checked,
-      autoCycles: Number($('auto-cycles').value || 3),
+      refreshMinSec: Number($('auto-refresh-min').value || 25),
+      refreshMaxSec: Number($('auto-refresh-max').value || 60),
+      scrollMinSec: Number($('auto-scroll-min').value || 4),
+      scrollMaxSec: Number($('auto-scroll-max').value || 10),
+      smartAutoClick: $('auto-smart-click').checked,
+      humanTiming: $('auto-human-timing').checked,
+      randomizedWaits: $('auto-rand-waits').checked,
+      lowMemoryPause: $('auto-low-mem').checked,
       organic: {
         ...(appData?.state?.organicConfig || {}),
         enabled: $('org-enabled').checked,
-        sourceMode: $('org-source-mode').value,
-        speedMultiplier: Number($('org-speed').value || 1.0),
-        keywords: kws,
       },
       routing: {
         mode: routingMode,
@@ -117,23 +467,139 @@
     };
   }
 
+  // ==================== SCHEDULE EDITOR MODAL ====================
+  function openScheduleEditor(existing = null, prefillSpec = null) {
+    editingScheduleId = existing ? existing.id : null;
+    $('sch-modal-title').textContent = existing ? 'Edit Schedule' : 'Add Schedule';
+
+    const baseSpec = existing ? (existing.spec || {}) : (prefillSpec || buildCurrentAutomationSpec());
+    $('sch-name').value = existing ? existing.name : `Schedule ${(appData.state.schedules || []).length + 1}`;
+    $('sch-enabled').checked = existing ? existing.enabled !== false : true;
+
+    const timingMode = existing
+      ? (existing.repeatMode === 'INTERVAL_MINUTES' ? 'INTERVAL' : (existing.isAutoTimeEnabled ? 'AUTO_WINDOW' : 'FIXED'))
+      : 'FIXED';
+    $('sch-timing-mode').value = timingMode;
+
+    const hhmm = (existing && existing.timeHhMm ? existing.timeHhMm : '09:00').split(':');
+    $('sch-hour').value = String(Number(hhmm[0] || 9));
+    $('sch-minute').value = String(Number(hhmm[1] || 0));
+    $('sch-earliest').value = (existing && existing.earliestStart) || '09:00';
+    $('sch-latest').value = (existing && existing.latestStart) || '18:00';
+    $('sch-gap-min').value = String((existing && existing.gapMin) || 15);
+    $('sch-gap-max').value = String((existing && existing.gapMax) || 45);
+    $('sch-interval-mins').value = String((existing && existing.intervalMinutes) || 60);
+
+    schRepeatMask = existing ? Number(existing.repeatMask || 0) : 0;
+    schIsOnce = existing ? existing.repeatMode === 'ONCE' : false;
+
+    const initLinks = Array.isArray(baseSpec.linkEntries) && baseSpec.linkEntries.length
+      ? baseSpec.linkEntries.map((r) => ({ url: r.url || '', workflowKey: r.workflowKey || null }))
+      : String(baseSpec.urlsText || '').split(/[\r\n,]+/).filter(Boolean).map((u) => ({ url: u.trim(), workflowKey: null }));
+    schLinkRows = initLinks.length ? initLinks : [{ url: '', workflowKey: null }];
+
+    $('sch-mode').value = baseSpec.mode || 'WORKFLOW';
+    $('sch-preset').innerHTML = buildWorkflowOptionsHtml(baseSpec.workflowPresetId || 'ADS_WALA');
+    $('sch-preset').value = baseSpec.workflowPresetId || 'ADS_WALA';
+    $('sch-custom-js').value = baseSpec.customJs || '';
+    $('sch-device-mix').value = baseSpec.deviceMix || 'MIXED';
+    $('sch-tabs').value = String(baseSpec.tabCount || 3);
+    $('sch-auto-mode').checked = Boolean(baseSpec.autoMode);
+    $('sch-visible-browser').checked = baseSpec.visibleBrowser !== false;
+    $('sch-tab-min').value = String(baseSpec.tabMin || 2);
+    $('sch-tab-max').value = String(baseSpec.tabMax || 6);
+    $('sch-cycles').value = String(baseSpec.autoCycles || 3);
+    $('sch-run-window').value = baseSpec.runWindowMode || 'NONE';
+    $('sch-ref-min').value = String(baseSpec.refreshMinSec || 25);
+    $('sch-ref-max').value = String(baseSpec.refreshMaxSec || 60);
+    $('sch-scr-min').value = String(baseSpec.scrollMinSec || 4);
+    $('sch-scr-max').value = String(baseSpec.scrollMaxSec || 10);
+
+    schOrganicDraft = JSON.parse(JSON.stringify(baseSpec.organic || appData.state.organicConfig || {}));
+    $('sch-org-enabled').checked = Boolean(schOrganicDraft.enabled);
+    $('sch-org-mode').value = schOrganicDraft.sourceMode || 'MIX';
+
+    const r = baseSpec.routing || {};
+    $('sch-routing-mode').value = r.mode || 'AUTO';
+    $('sch-pool-rot').checked = r.allowMyRotating !== false;
+    $('sch-pool-fix').checked = r.allowMyFixed !== false;
+    $('sch-pool-free').checked = Boolean(r.allowFree);
+    const allowedSet = new Set(r.allowedOtherFolders || []);
+    $('sch-other-folders-ticks').innerHTML = (appData.state.otherIpFolders || []).map((f) => `
+      <label class="tick-chip"><input type="checkbox" class="sch-other-tick" value="${escapeHtml(f)}" ${allowedSet.has(f) ? 'checked' : ''} /> ${escapeHtml(f)}</label>
+    `).join('');
+
+    syncScheduleModalVisibility();
+    renderScheduleRepeatChips();
+    renderLinkRows('sch-links-list', schLinkRows, 'sch-links-count');
+    openModal('modal-schedule-editor');
+  }
+
+  function syncScheduleModalVisibility() {
+    const tm = $('sch-timing-mode').value;
+    $('sch-fixed-time-row').classList.toggle('hidden', tm !== 'FIXED');
+    $('sch-auto-win-row').classList.toggle('hidden', tm !== 'AUTO_WINDOW');
+    $('sch-interval-row').classList.toggle('hidden', tm !== 'INTERVAL');
+    $('sch-custom-js-wrap').classList.toggle('hidden', $('sch-mode').value !== 'CUSTOM_JS');
+    $('sch-auto-mode-box').classList.toggle('hidden', !$('sch-auto-mode').checked);
+    $('sch-pool-ticks').classList.toggle('hidden', $('sch-routing-mode').value === 'DIRECT');
+    $('sch-other-folders-ticks').classList.toggle('hidden', $('sch-routing-mode').value === 'DIRECT');
+  }
+
+  function renderScheduleRepeatChips() {
+    const wrap = $('sch-repeat-chips');
+    const dailySelected = !schIsOnce && schRepeatMask === 0;
+    let html = `
+      <button class="sel-chip ${schIsOnce ? 'active' : ''}" data-rep="ONCE">Once</button>
+      <button class="sel-chip ${dailySelected ? 'active' : ''}" data-rep="DAILY">Every Day</button>
+    `;
+    for (const [lbl, bit] of REPEAT_DAYS) {
+      const act = (schRepeatMask & bit) !== 0;
+      html += `<button class="sel-chip ${act ? 'active' : ''}" data-bit="${bit}">${lbl}</button>`;
+    }
+    wrap.innerHTML = html;
+
+    wrap.querySelectorAll('.sel-chip').forEach((btn) => {
+      btn.onclick = () => {
+        if (btn.dataset.rep === 'ONCE') {
+          schIsOnce = true;
+          schRepeatMask = 0;
+        } else if (btn.dataset.rep === 'DAILY') {
+          schIsOnce = false;
+          schRepeatMask = 0;
+        } else {
+          const bit = Number(btn.dataset.bit);
+          schIsOnce = false;
+          schRepeatMask = (schRepeatMask & bit) ? (schRepeatMask & ~bit) : (schRepeatMask | bit);
+        }
+        renderScheduleRepeatChips();
+      };
+    });
+  }
+
+  // ==================== RENDER ALL ====================
   function renderAll() {
     if (!appData) return;
-    const { state, runtime, browser } = appData;
+    const { state, runtime, browser, systemInfo } = appData;
     const stats = state.settings.stats || {};
 
-    // Home stats & browser
     $('stat-sessions').textContent = String(stats.sessions || 0);
     $('stat-tabs').textContent = String(stats.tabsOpened || 0);
     $('stat-scrolls').textContent = String(stats.scrolls || 0);
     $('stat-clicks').textContent = String(stats.clicks || 0);
+    $('stat-schedules').textContent = String((state.schedules || []).length);
 
+    if (systemInfo) {
+      const ramLine = `RAM: ${systemInfo.ramUsedPct}% used (${systemInfo.freeMemMb} MB free / ${systemInfo.totalMemMb} MB)`;
+      $('sidebar-ram-status').textContent = ramLine;
+      if ($('reports-ram-badge')) $('reports-ram-badge').textContent = ramLine;
+    }
     $('sidebar-browser-status').textContent = browser.found
       ? `Browser Ready: ${browser.label}`
       : 'No Chrome/Chromium found';
     $('home-browser-detail').textContent = browser.found
       ? `Using ${browser.label} (${browser.path})`
-      : 'No local Chrome or Edge found. Click "Download Chromium" to auto-install Playwright Chromium.';
+      : 'No bundled or system Chromium found. Click "Verify / Install Chromium".';
 
     const liveSessions = (runtime.sessions || []).filter((s) => s.status === 'RUNNING');
     $('nav-sessions-badge').textContent = String(liveSessions.length);
@@ -164,7 +630,7 @@
 
     const single = selectedSingleProxyId ? proxies.find((p) => p.id === selectedSingleProxyId) : null;
     if (single) {
-      $('single-proxy-banner').textContent = `Single Proxy Active: ${single.profileName} (${single.host}:${single.port}) — tap proxy again or Use Auto Pool to return to Auto`;
+      $('single-proxy-banner').textContent = `Single Proxy Active: ${single.profileName} (${single.host}:${single.port}) — tap proxy again or Use Auto Pool to return`;
       $('single-proxy-banner').classList.remove('hidden');
       $('btn-clear-single-proxy').classList.remove('hidden');
     } else {
@@ -172,12 +638,8 @@
       $('btn-clear-single-proxy').classList.add('hidden');
     }
 
-    // Organic UI sync
-    const org = state.organicConfig || {};
-    $('organic-summary-text').textContent = org.enabled
-      ? `${org.sourceMode} · Speed ${org.speedMultiplier || 1}x`
-      : 'Disabled (opens target directly)';
-
+    renderOrganicCard(state.organicConfig || {});
+    renderModesAndWorkflows();
     renderProxyScreen();
     renderSessionsScreen();
     renderSchedulesScreen();
@@ -208,21 +670,7 @@
     $('my-subtabs').classList.toggle('hidden', activeProxySection !== 'MY_PROXY');
     $('free-subtabs').classList.toggle('hidden', activeProxySection !== 'FREE');
 
-    let filtered = [];
-    if (activeProxySection === 'MY_PROXY') {
-      filtered = proxies.filter((p) => p.section === activeMyFilter);
-    } else if (activeProxySection === 'FREE') {
-      filtered = proxies.filter((p) => {
-        if (p.section !== 'FREE') return false;
-        if (activeFreeFilter === 'ACTIVE') return p.lastTestStatus === 'REACHABLE';
-        if (activeFreeFilter === 'BLACKLISTED') return p.lastTestStatus === 'BLACKLISTED';
-        return p.lastTestStatus !== 'REACHABLE' && p.lastTestStatus !== 'BLACKLISTED';
-      });
-    } else if (activeProxySection.startsWith('OTHER:')) {
-      const folder = activeProxySection.slice(6);
-      filtered = proxies.filter((p) => p.section === 'OTHER_IP' && (p.folderName || 'Other IP') === folder);
-    }
-
+    const filtered = getFilteredProxiesForView();
     const listEl = $('proxy-list-container');
     if (!filtered.length) {
       listEl.innerHTML = `<div class="muted" style="padding:18px;text-align:center;">No proxies in this view yet. Add or Bulk Import above.</div>`;
@@ -241,8 +689,8 @@
           </div>
           <div class="row-gap">
             <span class="badge ${badgeCls}">${escapeHtml(statusText)}</span>
-            <button class="btn-soft btn-test-proxy" data-pid="${escapeHtml(p.id)}">Test</button>
-            <button class="btn-danger btn-del-proxy" data-pid="${escapeHtml(p.id)}">Delete</button>
+            <button class="btn-soft sm btn-test-proxy" data-pid="${escapeHtml(p.id)}">Test</button>
+            <button class="btn-danger sm btn-del-proxy" data-pid="${escapeHtml(p.id)}">Delete</button>
           </div>
         </div>
       `;
@@ -252,13 +700,11 @@
       row.onclick = (e) => {
         if (e.target.closest('button')) return;
         const pid = row.dataset.pid;
-        // Toggle single-proxy selection cleanly (tap again deselects back to Auto)
         selectedSingleProxyId = (selectedSingleProxyId === pid) ? null : pid;
         renderAll();
-        showToast(selectedSingleProxyId ? 'Single proxy selected for automation' : 'Returned to Auto Pool routing');
+        showToast(selectedSingleProxyId ? 'Single proxy selected' : 'Returned to Auto Pool');
       };
     });
-
     listEl.querySelectorAll('.btn-test-proxy').forEach((btn) => {
       btn.onclick = async () => {
         btn.textContent = 'Testing...';
@@ -267,7 +713,6 @@
         showToast(`${res.status}: ${res.message}`);
       };
     });
-
     listEl.querySelectorAll('.btn-del-proxy').forEach((btn) => {
       btn.onclick = async () => {
         if (selectedSingleProxyId === btn.dataset.pid) selectedSingleProxyId = null;
@@ -275,6 +720,26 @@
         showToast('Proxy deleted');
       };
     });
+  }
+
+  function getFilteredProxiesForView() {
+    const proxies = (appData && appData.state.proxies) || [];
+    if (activeProxySection === 'MY_PROXY') {
+      return proxies.filter((p) => p.section === activeMyFilter);
+    }
+    if (activeProxySection === 'FREE') {
+      return proxies.filter((p) => {
+        if (p.section !== 'FREE') return false;
+        if (activeFreeFilter === 'ACTIVE') return p.lastTestStatus === 'REACHABLE';
+        if (activeFreeFilter === 'BLACKLISTED') return p.lastTestStatus === 'BLACKLISTED';
+        return p.lastTestStatus !== 'REACHABLE' && p.lastTestStatus !== 'BLACKLISTED';
+      });
+    }
+    if (activeProxySection.startsWith('OTHER:')) {
+      const folder = activeProxySection.slice(6);
+      return proxies.filter((p) => p.section === 'OTHER_IP' && (p.folderName || 'Other IP') === folder);
+    }
+    return [];
   }
 
   function renderSessionsScreen() {
@@ -294,8 +759,13 @@
             <div class="muted">${escapeHtml(s.statusMessage)}</div>
           </div>
           <div class="row-gap">
-            ${s.status === 'RUNNING' ? `<button class="btn-soft btn-stop-ses" data-sid="${escapeHtml(s.id)}">Stop</button>` : ''}
-            <button class="btn-danger btn-del-ses" data-sid="${escapeHtml(s.id)}">Delete</button>
+            ${s.status === 'RUNNING' ? `
+              <button class="btn-gradient sm btn-ses-add-tab" data-sid="${escapeHtml(s.id)}">+ Add Tab</button>
+              <button class="btn-soft sm btn-ses-rotate" data-sid="${escapeHtml(s.id)}">Rotate All</button>
+              <button class="btn-soft sm btn-ses-refresh" data-sid="${escapeHtml(s.id)}">Refresh All</button>
+              <button class="btn-soft sm btn-stop-ses" data-sid="${escapeHtml(s.id)}">Stop</button>
+            ` : ''}
+            <button class="btn-danger sm btn-del-ses" data-sid="${escapeHtml(s.id)}">Delete</button>
           </div>
         </div>
         <div class="tab-cards-grid">
@@ -305,6 +775,15 @@
               <div class="muted">Device: ${escapeHtml(t.deviceName || '-')}</div>
               <div class="muted">Exit IP: ${escapeHtml(t.exitIp)} (${escapeHtml(t.country || '-')})</div>
               <div class="muted">${escapeHtml(t.stepLabel)}</div>
+              ${s.status === 'RUNNING' ? `
+                <div class="row-gap" style="margin-top:4px;">
+                  <button class="btn-soft sm btn-tab-act" data-sid="${escapeHtml(s.id)}" data-tid="${escapeHtml(t.id)}" data-act="front">Focus</button>
+                  <button class="btn-soft sm btn-tab-act" data-sid="${escapeHtml(s.id)}" data-tid="${escapeHtml(t.id)}" data-act="reload">Reload</button>
+                  <button class="btn-soft sm btn-tab-act" data-sid="${escapeHtml(s.id)}" data-tid="${escapeHtml(t.id)}" data-act="back">Back</button>
+                  <button class="btn-soft sm btn-tab-act" data-sid="${escapeHtml(s.id)}" data-tid="${escapeHtml(t.id)}" data-act="inspect">Env Check</button>
+                  <button class="btn-danger sm btn-tab-act" data-sid="${escapeHtml(s.id)}" data-tid="${escapeHtml(t.id)}" data-act="close">Close</button>
+                </div>
+              ` : ''}
             </div>
           `).join('')}
         </div>
@@ -312,36 +791,84 @@
       </div>
     `).join('');
 
-    el.querySelectorAll('.btn-stop-ses').forEach((b) => {
-      b.onclick = () => api.stopSession(b.dataset.sid);
+    el.querySelectorAll('.btn-ses-add-tab').forEach((b) => {
+      b.onclick = async () => {
+        try { await api.addLiveTab(b.dataset.sid); showToast('Opening fresh isolated tab...'); }
+        catch (e) { showToast(e.message || 'Failed to add tab'); }
+      };
     });
-    el.querySelectorAll('.btn-del-ses').forEach((b) => {
-      b.onclick = () => api.deleteSession(b.dataset.sid);
+    el.querySelectorAll('.btn-ses-rotate').forEach((b) => { b.onclick = () => api.rotateAllTabs(b.dataset.sid); });
+    el.querySelectorAll('.btn-ses-refresh').forEach((b) => { b.onclick = () => api.refreshAllTabs(b.dataset.sid); });
+    el.querySelectorAll('.btn-stop-ses').forEach((b) => { b.onclick = () => api.stopSession(b.dataset.sid); });
+    el.querySelectorAll('.btn-del-ses').forEach((b) => { b.onclick = () => api.deleteSession(b.dataset.sid); });
+    el.querySelectorAll('.btn-tab-act').forEach((b) => {
+      b.onclick = async () => {
+        const res = await api.tabAction({ sessionId: b.dataset.sid, tabId: b.dataset.tid, action: b.dataset.act });
+        if (b.dataset.act === 'inspect' && res && res.diag) {
+          showToast(`UA: ${String(res.diag.userAgent || '').slice(0, 52)} · webdriver=${res.diag.webdriver}`);
+        } else if (res && !res.ok && res.error) {
+          showToast(res.error);
+        }
+      };
     });
+  }
+
+  function formatRepeatSummary(sch) {
+    if (sch.repeatMode === 'INTERVAL_MINUTES') return `Every ${sch.intervalMinutes || 60}m`;
+    if (sch.repeatMode === 'ONCE' && !sch.repeatMask) return 'Once';
+    const mask = Number(sch.repeatMask || 0);
+    if (!mask) return 'Daily';
+    return REPEAT_DAYS.filter(([, b]) => (mask & b) !== 0).map(([l]) => l).join(', ');
   }
 
   function renderSchedulesScreen() {
     const schedules = appData.state.schedules || [];
     const el = $('schedules-container');
     if (!schedules.length) {
-      el.innerHTML = '<div class="card muted">No schedules yet. Set up New Automation and click "+ Save Current Automation as Schedule".</div>';
+      el.innerHTML = '<div class="card muted">No schedules yet. Click "+ Add Schedule" above to create one cleanly.</div>';
       return;
     }
-    el.innerHTML = schedules.map((sch) => `
-      <div class="card">
-        <div class="card-head-row">
-          <div>
-            <h3>${escapeHtml(sch.name)} <span class="badge ${sch.enabled ? 'green' : 'amber'}">${sch.enabled ? 'Enabled' : 'Paused'}</span></h3>
-            <div class="muted">Time: ${escapeHtml(sch.timeHhMm)} (${escapeHtml(sch.repeatMode)}) · URL: ${escapeHtml((sch.spec && sch.spec.urlsText) || '')} · Tabs: ${(sch.spec && sch.spec.tabCount) || 1}</div>
-          </div>
-          <div class="row-gap">
-            <button class="btn-soft btn-toggle-sch" data-id="${escapeHtml(sch.id)}">${sch.enabled ? 'Pause' : 'Enable'}</button>
-            <button class="btn-danger btn-del-sch" data-id="${escapeHtml(sch.id)}">Delete</button>
+    el.innerHTML = schedules.map((sch) => {
+      const sp = sch.spec || {};
+      const linksCount = (sp.linkEntries && sp.linkEntries.length) || 1;
+      const timingTxt = sch.isAutoTimeEnabled
+        ? `Window ${sch.earliestStart || '09:00'}–${sch.latestStart || '18:00'} (${sch.gapMin || 15}–${sch.gapMax || 45}m)`
+        : sch.timeHhMm;
+      const orgBadge = sp.organic && sp.organic.enabled ? `<span class="badge green">Organic ${escapeHtml(sp.organic.sourceMode || 'MIX')}</span>` : '';
+      return `
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>${escapeHtml(sch.name)} <span class="badge ${sch.enabled ? 'green' : 'amber'}">${sch.enabled ? 'Enabled' : 'Paused'}</span> ${orgBadge}</h3>
+              <div class="muted">${escapeHtml(timingTxt)} · ${escapeHtml(formatRepeatSummary(sch))} · ${linksCount} link(s) · ${escapeHtml(sp.mode || 'WORKFLOW')} · ${sp.tabs || sp.tabCount || 2} tabs</div>
+              <div class="muted">${escapeHtml(sp.urlsText || '')}</div>
+            </div>
+            <div class="row-gap">
+              <button class="btn-gradient sm btn-run-sch" data-id="${escapeHtml(sch.id)}">Run Now</button>
+              <button class="btn-soft sm btn-edit-sch" data-id="${escapeHtml(sch.id)}">Edit</button>
+              <button class="btn-soft sm btn-toggle-sch" data-id="${escapeHtml(sch.id)}">${sch.enabled ? 'Pause' : 'Enable'}</button>
+              <button class="btn-danger sm btn-del-sch" data-id="${escapeHtml(sch.id)}">Delete</button>
+            </div>
           </div>
         </div>
-      </div>
-    `).join('');
+      `;
+    }).join('');
 
+    el.querySelectorAll('.btn-run-sch').forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await api.runScheduleNow(b.dataset.id);
+          switchTab('sessions');
+          showToast('Scheduled session launched!');
+        } catch (e) { showToast(e.message); }
+      };
+    });
+    el.querySelectorAll('.btn-edit-sch').forEach((b) => {
+      b.onclick = () => {
+        const sch = appData.state.schedules.find((x) => x.id === b.dataset.id);
+        if (sch) openScheduleEditor(sch);
+      };
+    });
     el.querySelectorAll('.btn-toggle-sch').forEach((b) => {
       b.onclick = async () => {
         const sch = appData.state.schedules.find((x) => x.id === b.dataset.id);
@@ -353,32 +880,145 @@
     });
   }
 
+  function renderOrganicAnalytics() {
+    if (!appData) return;
+    const logs = appData.state.organicVisitLogs || [];
+    const total = logs.length;
+    const bySource = { SEARCH: 0, SOCIAL: 0, DIRECT: 0 };
+    const byEng = {};
+    const hourly = new Array(24).fill(0);
+    let fallbacks = 0;
+    let bouncedCnt = 0;
+
+    for (const l of logs) {
+      bySource[l.source] = (bySource[l.source] || 0) + 1;
+      const engKey = l.engineOrPlatform || 'Direct';
+      byEng[engKey] = (byEng[engKey] || 0) + 1;
+      if (l.fallbackReason) fallbacks += 1;
+      if (l.bounced) bouncedCnt += 1;
+      const h = ((Number(l.hourOfDay || 0) % 24) + 24) % 24;
+      hourly[h] += 1;
+    }
+    const bouncePct = total ? Math.round((bouncedCnt * 100) / total) : 0;
+
+    $('organic-analytics-summary').textContent = `${total} visit(s) · Bounce ${bouncePct}% · Fallbacks ${fallbacks}`;
+    $('org-stat-search').textContent = String(bySource.SEARCH || 0);
+    $('org-stat-social').textContent = String(bySource.SOCIAL || 0);
+    $('org-stat-direct').textContent = String(bySource.DIRECT || 0);
+    $('org-stat-bounce').textContent = `${bouncePct}%`;
+
+    $('organic-engines-badges').innerHTML = Object.entries(byEng)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12)
+      .map(([k, v]) => `<span class="badge">${escapeHtml(k)}: ${v}</span>`)
+      .join('');
+
+    $('organic-logs-list').innerHTML = logs.length
+      ? logs.slice(0, 40).map((l) => `
+        <div class="step-row" style="flex-direction:column;align-items:stretch;">
+          <div class="card-head-row">
+            <strong>${escapeHtml(l.source)} · ${escapeHtml(l.engineOrPlatform)} (${escapeHtml(l.variant)})</strong>
+            <span class="muted">${new Date(l.createdAtMs).toLocaleString()}</span>
+          </div>
+          <div class="muted">Persona: ${escapeHtml(l.personaId)} · Shim: ${l.shimUsed ? 'ON' : 'OFF'} · Bounce: ${l.bounced} · Referer: ${escapeHtml(l.refererUrl || '(Direct — none)')}</div>
+        </div>
+      `).join('')
+      : 'No organic visits recorded yet. Enable Organic Traffic Source on New Automation.';
+
+    // Draw 24h Traffic Curve Canvas
+    const canvas = $('organic-curve-canvas');
+    if (canvas && canvas.getContext) {
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const maxV = Math.max(1, ...hourly);
+      const stepW = w / 24;
+      const barW = Math.max(6, stepW * 0.56);
+
+      ctx.fillStyle = 'rgba(217, 54, 144, 0.72)';
+      for (let i = 0; i < 24; i++) {
+        const barH = hourly[i] > 0 ? Math.max(5, (h - 22) * (hourly[i] / maxV)) : 0;
+        if (barH > 0) {
+          ctx.fillRect(i * stepW + (stepW - barW) / 2, h - 14 - barH, barW, barH);
+        }
+      }
+
+      const curveWeights = appData.organicCurveWeights || [];
+      if (curveWeights.length === 24) {
+        ctx.beginPath();
+        ctx.strokeStyle = '#7b4bff';
+        ctx.lineWidth = 2.5;
+        for (let i = 0; i < 24; i++) {
+          const x = i * stepW + stepW / 2;
+          const y = (h - 16) * (1 - curveWeights[i]) + 4;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#635d78';
+      ctx.font = '10px sans-serif';
+      [0, 6, 12, 18, 23].forEach((hr) => {
+        ctx.fillText(`${String(hr).padStart(2, '0')}h`, hr * stepW + 4, h - 2);
+      });
+    }
+  }
+
   function renderReportsAndSettings() {
     const s = appData.state.settings || {};
     $('set-browser-pref').value = s.browserPreference || 'AUTO';
     $('set-max-concurrent').value = String(s.maxConcurrentLiveTabs || 6);
+    $('set-ram-threshold').value = String(s.ramThresholdPct || 85);
     $('cooldown-count').textContent = String(Object.keys(appData.state.usedIpCooldowns || {}).length);
 
     const reps = appData.state.runReports || [];
     $('reports-list').innerHTML = reps.length
-      ? reps.slice(0, 40).map((r) => `
+      ? reps.slice(0, 60).map((r) => `
         <div class="step-row">
           <div><strong>${escapeHtml(r.sessionName)}</strong> · ${escapeHtml(r.modeOrPreset)} · ${escapeHtml(r.targetUrl)}</div>
           <div class="muted">Tabs: ${r.tabsOpened} · Scrolls: ${r.scrolls} · Clicks: ${r.clicks} · ${r.durationSec}s · ${escapeHtml(r.stopReason)}</div>
         </div>
       `).join('')
       : 'No completed runs recorded yet.';
+
+    renderOrganicAnalytics();
   }
 
   function renderStepsModal() {
     const listEl = $('steps-editor-list');
     listEl.innerHTML = editingSteps.map((st, idx) => `
       <div class="step-row">
-        <span><strong>${idx + 1}.</strong> ${escapeHtml(st.label)}</span>
-        <button class="btn-danger btn-rm-step" data-idx="${idx}">Remove</button>
+        <span style="flex:1"><strong>${idx + 1}.</strong> ${escapeHtml(st.label)}</span>
+        <label class="tick-chip" style="padding:3px 8px;font-size:11px;"><input type="checkbox" class="st-skip" data-idx="${idx}" ${st.skippable ? 'checked' : ''} /> 15% Skip</label>
+        <button class="btn-soft sm st-up" data-idx="${idx}">↑</button>
+        <button class="btn-soft sm st-dn" data-idx="${idx}">↓</button>
+        <button class="btn-danger sm st-rm" data-idx="${idx}">Remove</button>
       </div>
     `).join('');
-    listEl.querySelectorAll('.btn-rm-step').forEach((b) => {
+
+    listEl.querySelectorAll('.st-skip').forEach((c) => {
+      c.onchange = () => { editingSteps[Number(c.dataset.idx)].skippable = c.checked; };
+    });
+    listEl.querySelectorAll('.st-up').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.idx);
+        if (i > 0) {
+          [editingSteps[i - 1], editingSteps[i]] = [editingSteps[i], editingSteps[i - 1]];
+          renderStepsModal();
+        }
+      };
+    });
+    listEl.querySelectorAll('.st-dn').forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.idx);
+        if (i < editingSteps.length - 1) {
+          [editingSteps[i + 1], editingSteps[i]] = [editingSteps[i], editingSteps[i + 1]];
+          renderStepsModal();
+        }
+      };
+    });
+    listEl.querySelectorAll('.st-rm').forEach((b) => {
       b.onclick = () => {
         editingSteps.splice(Number(b.dataset.idx), 1);
         renderStepsModal();
@@ -386,44 +1026,190 @@
     });
   }
 
-  // Event bindings
-  document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.onclick = () => switchTab(btn.dataset.tab);
-  });
-  document.querySelectorAll('[data-close-modal]').forEach((btn) => {
-    btn.onclick = () => closeModal(btn.dataset.closeModal);
-  });
+  // ==================== EVENT BINDINGS ====================
+  document.querySelectorAll('.nav-item').forEach((btn) => { btn.onclick = () => switchTab(btn.dataset.tab); });
+  document.querySelectorAll('[data-close-modal]').forEach((btn) => { btn.onclick = () => closeModal(btn.dataset.closeModal); });
 
   $('btn-home-new-auto').onclick = () => switchTab('automation');
   $('btn-cta-launch').onclick = () => switchTab('automation');
-  $('auto-preset').onchange = syncSelectedPresetSteps;
-  $('auto-mode').onchange = () => {
-    $('auto-custom-js-wrap').classList.toggle('hidden', $('auto-mode').value !== 'CUSTOM_JS');
+  $('btn-home-new-schedule').onclick = () => openScheduleEditor(null, null);
+
+  $('btn-join-telegram').onclick = () => api.openExternal('https://t.me/+d6onBj9_k7gyNTk9');
+  $('btn-join-whatsapp').onclick = () => showToast('WhatsApp Community coming soon!');
+
+  // Multi-links + Bulk Links
+  $('btn-auto-add-link').onclick = () => {
+    linkRows.push({ url: '', workflowKey: null });
+    renderLinkRows('auto-links-list', linkRows, 'auto-links-count');
+  };
+  $('btn-sch-add-link').onclick = () => {
+    schLinkRows.push({ url: '', workflowKey: null });
+    renderLinkRows('sch-links-list', schLinkRows, 'sch-links-count');
+  };
+  function openBulkLinksModal(target) {
+    bulkLinksTarget = target;
+    $('bulk-links-wf').innerHTML = buildWorkflowOptionsHtml(null);
+    $('bulk-links-text').value = '';
+    openModal('modal-bulk-links');
+  }
+  $('btn-auto-bulk-links').onclick = () => openBulkLinksModal('AUTO');
+  $('btn-sch-bulk-links').onclick = () => openBulkLinksModal('SCHEDULE');
+  $('btn-pick-links-txt').onclick = async () => {
+    const res = await api.pickTextFile({ title: 'Select Links (.txt)', extensions: ['txt', 'csv'] });
+    if (!res.canceled && res.content) $('bulk-links-text').value = res.content;
+  };
+  $('btn-apply-bulk-links').onclick = () => {
+    const tokens = String($('bulk-links-text').value || '').split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+    const wf = $('bulk-links-wf').value || null;
+    const mode = $('bulk-links-mode').value;
+    const valid = [];
+    for (const t of tokens) {
+      const u = t.includes('://') ? t : `https://${t}`;
+      try { new URL(u); valid.push({ url: u, workflowKey: wf }); } catch {}
+    }
+    if (!valid.length) return showToast('No valid links found');
+    const targetArr = bulkLinksTarget === 'SCHEDULE' ? schLinkRows : linkRows;
+    const base = mode === 'REPLACE' ? [] : targetArr.filter((r) => String(r.url || '').trim());
+    const merged = [...base, ...valid];
+    if (bulkLinksTarget === 'SCHEDULE') {
+      schLinkRows = merged;
+      renderLinkRows('sch-links-list', schLinkRows, 'sch-links-count');
+    } else {
+      linkRows = merged;
+      renderLinkRows('auto-links-list', linkRows, 'auto-links-count');
+    }
+    closeModal('modal-bulk-links');
+    showToast(`Imported ${valid.length} link(s)`);
   };
 
-  $('btn-customize-steps').onclick = () => {
+  // Workflows & Steps
+  $('btn-new-custom-wf').onclick = () => {
+    $('new-wf-name').value = `My Workflow ${(appData.state.customWorkflows || []).length + 1}`;
+    openModal('modal-new-workflow');
+  };
+  $('btn-confirm-new-wf').onclick = async () => {
+    const name = $('new-wf-name').value.trim();
+    if (!name) return showToast('Enter a workflow name');
+    const saved = await api.saveCustomWorkflow({ name, steps: editingSteps });
+    selectedCustomWorkflowId = saved.id;
+    closeModal('modal-new-workflow');
+    syncSelectedPresetSteps();
     renderStepsModal();
     openModal('modal-steps');
+    showToast(`Created "${saved.name}" — customize steps now!`);
   };
+  $('btn-customize-steps').onclick = () => { renderStepsModal(); openModal('modal-steps'); };
   $('btn-add-step-item').onclick = () => {
     const lbl = String($('new-step-label').value || '').trim();
     if (!lbl) return;
-    editingSteps.push({ id: editingSteps.length + 1, label: lbl, optional: false, skippable: false });
+    editingSteps.push({ id: editingSteps.length + 1, label: lbl, optional: false, skippable: $('new-step-skip').checked });
     $('new-step-label').value = '';
+    $('new-step-skip').checked = false;
     renderStepsModal();
   };
-  $('btn-save-steps-modal').onclick = () => {
+  $('btn-save-steps-modal').onclick = async () => {
+    if (selectedCustomWorkflowId) {
+      const cw = (appData.state.customWorkflows || []).find((x) => x.id === selectedCustomWorkflowId);
+      if (cw) await api.saveCustomWorkflow({ ...cw, steps: editingSteps });
+    }
     $('steps-count').textContent = String(editingSteps.length);
     closeModal('modal-steps');
+    showToast('Workflow steps updated');
+  };
+  $('btn-save-as-workflow-modal').onclick = async () => {
+    const name = `My Workflow ${(appData.state.customWorkflows || []).length + 1}`;
+    const saved = await api.saveCustomWorkflow({ name, steps: editingSteps });
+    selectedCustomWorkflowId = saved.id;
+    closeModal('modal-steps');
+    showToast(`Saved as "${saved.name}"`);
   };
 
-  $('btn-save-as-workflow').onclick = async () => {
-    const name = `Custom Workflow ${(appData.state.customWorkflows || []).length + 1}`;
-    await api.saveCustomWorkflow({ name, steps: editingSteps });
-    populatePresetsDropdown();
-    showToast(`Saved "${name}"`);
+  // Auto Mode & Run Window UI
+  $('auto-loop-mode').onchange = () => {
+    const on = $('auto-loop-mode').checked;
+    $('fixed-tabs-wrap').querySelector('#auto-tabs').parentElement.classList.toggle('hidden', on);
+    $('auto-mode-details').classList.toggle('hidden', !on);
+  };
+  $('auto-run-window').onchange = () => {
+    const v = $('auto-run-window').value;
+    $('auto-duration-wrap').classList.toggle('hidden', v !== 'DURATION');
+    $('auto-timewindow-wrap').classList.toggle('hidden', v !== 'TIME_WINDOW');
   };
 
+  // Organic Switch & Settings Modal
+  $('org-enabled').onchange = async () => {
+    await api.updateOrganicConfig({ enabled: $('org-enabled').checked });
+  };
+  $('btn-open-organic-settings').onclick = () => openOrganicSettingsModal('GLOBAL');
+  $('btn-sch-open-organic-settings').onclick = () => openOrganicSettingsModal('SCHEDULE', schOrganicDraft);
+
+  ['hp', 'speed', 'ret', 'int', 'bounce'].forEach((k) => {
+    const sl = $(`org-sl-${k}`);
+    sl.oninput = () => {
+      $(`lbl-org-${k}`).textContent = k === 'speed' ? `${Number(sl.value).toFixed(2)}x` : `${sl.value}%`;
+    };
+  });
+  $('btn-org-add-kw').onclick = () => {
+    const val = $('org-new-kw').value.trim();
+    if (!val) return;
+    if (!organicDraft.keywords.includes(val)) organicDraft.keywords.push(val);
+    $('org-new-kw').value = '';
+    syncOrganicModalUi();
+  };
+  $('btn-org-import-kw-file').onclick = async () => {
+    const res = await api.pickTextFile({ title: 'Import Keywords (.txt)', extensions: ['txt', 'csv'] });
+    if (res.canceled || !res.content) return;
+    const items = res.content.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+    organicDraft.keywords = Array.from(new Set([...(organicDraft.keywords || []), ...items]));
+    syncOrganicModalUi();
+    showToast(`Added ${items.length} keyword(s) from file`);
+  };
+  $('btn-org-add-own-url').onclick = () => {
+    const val = $('org-new-own-url').value.trim();
+    if (!/^https?:\/\//i.test(val)) return showToast('Enter valid http:// or https:// social URL');
+    if (!organicDraft.ownSocialUrls.includes(val)) organicDraft.ownSocialUrls.push(val);
+    $('org-new-own-url').value = '';
+    syncOrganicModalUi();
+  };
+  $('btn-org-import-social-file').onclick = async () => {
+    const res = await api.pickTextFile({ title: 'Import Social URLs (.txt)', extensions: ['txt', 'csv'] });
+    if (res.canceled || !res.content) return;
+    const items = res.content.split(/[\r\n,]+/).map((s) => s.trim()).filter((s) => /^https?:\/\//i.test(s));
+    organicDraft.ownSocialUrls = Array.from(new Set([...(organicDraft.ownSocialUrls || []), ...items]));
+    syncOrganicModalUi();
+    showToast(`Imported ${items.length} social URL(s)`);
+  };
+  $('btn-org-export-json').onclick = async () => {
+    const cfg = readOrganicDraftInputs();
+    const res = await api.saveTextFile({ defaultName: 'orbital-organic-preset.json', content: JSON.stringify(cfg, null, 2) });
+    if (!res.canceled) showToast('Organic preset saved to file');
+  };
+  $('btn-org-import-json').onclick = async () => {
+    const res = await api.pickTextFile({ title: 'Load Organic Preset (.json)', extensions: ['json'] });
+    if (res.canceled || !res.content) return;
+    try {
+      const parsed = JSON.parse(res.content);
+      organicDraft = { ...organicDraft, ...parsed };
+      syncOrganicModalUi();
+      showToast('Loaded Organic preset file');
+    } catch { showToast('Invalid JSON preset file'); }
+  };
+  $('btn-save-organic-settings').onclick = async () => {
+    const cfg = readOrganicDraftInputs();
+    if (organicTarget === 'SCHEDULE') {
+      schOrganicDraft = cfg;
+      $('sch-org-enabled').checked = Boolean(cfg.enabled);
+      $('sch-org-mode').value = cfg.sourceMode || 'MIX';
+      closeModal('modal-organic-settings');
+      showToast('Schedule Organic settings updated');
+    } else {
+      await api.updateOrganicConfig(cfg);
+      closeModal('modal-organic-settings');
+      showToast('Organic settings saved');
+    }
+  };
+
+  // Routing & Proxy Screen
   document.querySelectorAll('.seg-btn').forEach((b) => {
     b.onclick = () => {
       routingMode = b.dataset.routing;
@@ -431,7 +1217,6 @@
       $('routing-pool-controls').classList.toggle('hidden', routingMode === 'DIRECT');
     };
   });
-
   document.querySelectorAll('[data-my-filter]').forEach((b) => {
     b.onclick = () => {
       activeMyFilter = b.dataset.myFilter;
@@ -439,7 +1224,6 @@
       renderProxyScreen();
     };
   });
-
   document.querySelectorAll('[data-free-filter]').forEach((b) => {
     b.onclick = () => {
       activeFreeFilter = b.dataset.freeFilter;
@@ -447,12 +1231,7 @@
       renderProxyScreen();
     };
   });
-
-  $('btn-clear-single-proxy').onclick = () => {
-    selectedSingleProxyId = null;
-    renderAll();
-  };
-
+  $('btn-clear-single-proxy').onclick = () => { selectedSingleProxyId = null; renderAll(); };
   $('btn-open-add-proxy').onclick = () => openModal('modal-add-proxy');
   $('btn-auto-open-add-proxy').onclick = () => openModal('modal-add-proxy');
   $('btn-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
@@ -476,14 +1255,10 @@
     closeModal('modal-add-proxy');
     showToast('Proxy added');
   };
-
   $('btn-pick-txt').onclick = async () => {
     const res = await api.pickProxyTxtFile();
-    if (!res.canceled && res.content) {
-      $('bulk-text').value = res.content;
-    }
+    if (!res.canceled && res.content) $('bulk-text').value = res.content;
   };
-
   $('btn-run-bulk-import').onclick = async () => {
     const raw = $('bulk-text').value;
     if (!raw.trim()) return showToast('Paste proxies or load a .txt file first');
@@ -498,27 +1273,39 @@
     closeModal('modal-bulk-proxy');
     showToast(`Imported ${res.addedCount} proxies (${res.skippedDuplicates} duplicates skipped)`);
   };
+  $('btn-test-section-proxies').onclick = async () => {
+    const list = getFilteredProxiesForView().slice(0, 40).map((p) => p.id);
+    if (!list.length) return showToast('No proxies in current tab to test');
+    showToast(`Batch testing ${list.length} proxies...`);
+    const res = await api.bulkTestProxies({ proxyIds: list });
+    showToast(`Batch test complete: ${res.reachable}/${res.tested} reachable`);
+  };
+  $('btn-export-working-proxies').onclick = async () => {
+    const working = (appData.state.proxies || []).filter((p) => p.lastTestStatus === 'REACHABLE' || p.section === 'MY_ROTATING' || p.section === 'MY_FIXED');
+    const lines = working.map((p) => `${p.protocol.toLowerCase()}://${p.username ? `${encodeURIComponent(p.username)}:${encodeURIComponent(p.password)}@` : ''}${p.host}:${p.port}`).join('\n');
+    const res = await api.saveTextFile({ defaultName: 'orbital-working-proxies.txt', content: lines });
+    if (!res.canceled) showToast(`Exported ${working.length} proxies`);
+  };
 
   async function runFreeSync() {
     showToast('Syncing server free proxies...');
     try {
       const res = await api.syncServerFreeProxies();
       showToast(`Synced ${res.count} working free proxies`);
-    } catch (e) {
-      showToast(`Sync failed: ${e.message}`);
-    }
+    } catch (e) { showToast(`Sync failed: ${e.message}`); }
   }
   $('btn-sync-free-proxies').onclick = runFreeSync;
   $('btn-sync-free-home').onclick = runFreeSync;
 
   $('btn-install-chromium').onclick = async () => {
     const logBox = $('browser-install-log');
-    logBox.textContent = 'Downloading Playwright Chromium...\n';
+    logBox.textContent = 'Verifying / Installing Playwright Chromium...\n';
     logBox.classList.remove('hidden');
     const res = await api.installChromium();
     showToast(res.ok ? 'Chromium installed cleanly!' : 'Chromium download failed — see log');
   };
 
+  // Start Automation & Save Schedule
   $('btn-start-automation').onclick = async () => {
     try {
       const spec = buildCurrentAutomationSpec();
@@ -526,43 +1313,133 @@
       await api.startSession(spec);
       switchTab('sessions');
       showToast('Automation started!');
-    } catch (e) {
-      showToast(e.message || 'Failed to start automation');
-    }
+    } catch (e) { showToast(e.message || 'Failed to start automation'); }
+  };
+  $('btn-auto-to-schedule').onclick = () => openScheduleEditor(null, buildCurrentAutomationSpec());
+  $('btn-save-schedule-from-auto').onclick = () => openScheduleEditor(null, buildCurrentAutomationSpec());
+  $('btn-open-add-schedule').onclick = () => openScheduleEditor(null, null);
+
+  ['sch-timing-mode', 'sch-mode', 'sch-auto-mode', 'sch-routing-mode'].forEach((id) => {
+    $(id).onchange = syncScheduleModalVisibility;
+  });
+
+  $('btn-save-schedule-modal').onclick = async () => {
+    const cleanLinks = schLinkRows.map((r) => ({ url: String(r.url || '').trim(), workflowKey: r.workflowKey || null })).filter((r) => r.url);
+    if (!cleanLinks.length) return showToast('Add at least one target link to save schedule');
+
+    const tm = $('sch-timing-mode').value;
+    const h = Math.max(0, Math.min(23, Number($('sch-hour').value || 9)));
+    const m = Math.max(0, Math.min(59, Number($('sch-minute').value || 0)));
+    const hhmm = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    const repeatMode = tm === 'INTERVAL'
+      ? 'INTERVAL_MINUTES'
+      : (schIsOnce ? 'ONCE' : (schRepeatMask > 0 ? 'DAYS_MASK' : 'DAILY'));
+
+    const allowedOtherFolders = Array.from(document.querySelectorAll('.sch-other-tick:checked')).map((c) => c.value);
+    const organicSpec = { ...(schOrganicDraft || appData.state.organicConfig || {}), enabled: $('sch-org-enabled').checked, sourceMode: $('sch-org-mode').value };
+
+    await api.saveSchedule({
+      id: editingScheduleId || undefined,
+      name: $('sch-name').value.trim() || 'Scheduled Run',
+      enabled: $('sch-enabled').checked,
+      isAutoTimeEnabled: tm === 'AUTO_WINDOW',
+      timeHhMm: hhmm,
+      earliestStart: $('sch-earliest').value.trim() || '09:00',
+      latestStart: $('sch-latest').value.trim() || '18:00',
+      gapMin: Number($('sch-gap-min').value || 15),
+      gapMax: Number($('sch-gap-max').value || 45),
+      repeatMask: schRepeatMask,
+      repeatMode,
+      intervalMinutes: Number($('sch-interval-mins').value || 60),
+      spec: {
+        linkEntries: cleanLinks,
+        urlsText: cleanLinks.map((x) => x.url).join('\n'),
+        mode: $('sch-mode').value,
+        workflowPresetId: $('sch-preset').value || 'ADS_WALA',
+        customJs: $('sch-custom-js').value,
+        deviceMix: $('sch-device-mix').value,
+        tabCount: Number($('sch-tabs').value || 3),
+        autoMode: $('sch-auto-mode').checked,
+        tabMin: Number($('sch-tab-min').value || 2),
+        tabMax: Number($('sch-tab-max').value || 6),
+        autoCycles: Number($('sch-cycles').value || 3),
+        runWindowMode: $('sch-run-window').value,
+        visibleBrowser: $('sch-visible-browser').checked,
+        refreshMinSec: Number($('sch-ref-min').value || 25),
+        refreshMaxSec: Number($('sch-ref-max').value || 60),
+        scrollMinSec: Number($('sch-scr-min').value || 4),
+        scrollMaxSec: Number($('sch-scr-max').value || 10),
+        organic: organicSpec,
+        routing: {
+          mode: $('sch-routing-mode').value,
+          allowMyRotating: $('sch-pool-rot').checked,
+          allowMyFixed: $('sch-pool-fix').checked,
+          allowFree: $('sch-pool-free').checked,
+          allowedOtherFolders,
+        },
+      },
+    });
+    closeModal('modal-schedule-editor');
+    showToast(editingScheduleId ? 'Schedule updated!' : 'Schedule created!');
   };
 
-  $('btn-save-schedule-from-auto').onclick = async () => {
-    const spec = buildCurrentAutomationSpec();
-    const now = new Date();
-    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    await api.saveSchedule({
-      name: `Schedule ${(appData.state.schedules || []).length + 1}`,
-      timeHhMm: hhmm,
-      repeatMode: 'DAILY',
-      enabled: true,
-      spec,
-    });
-    showToast('Saved current automation setup as Schedule!');
+  // Profile / Organic Analytics / Settings / Backups
+  $('btn-clear-organic-logs').onclick = async () => {
+    await api.clearOrganicLogs();
+    showToast('Organic visit logs cleared');
+  };
+  $('btn-export-organic-csv').onclick = async () => {
+    const logs = (appData.state.organicVisitLogs || []);
+    const rows = ['timestamp,source,engineOrPlatform,variant,shimUsed,bounced,personaId,refererUrl,targetUrl']
+      .concat(logs.map((l) => [
+        new Date(l.createdAtMs).toISOString(), l.source, l.engineOrPlatform, l.variant,
+        l.shimUsed, l.bounced, l.personaId, JSON.stringify(l.refererUrl || ''), JSON.stringify(l.targetUrl || ''),
+      ].join(',')));
+    const res = await api.saveTextFile({ defaultName: 'orbital-organic-logs.csv', content: rows.join('\n') });
+    if (!res.canceled) showToast('Organic logs CSV exported');
+  };
+  $('btn-export-history-csv').onclick = async () => {
+    const reps = (appData.state.runReports || []);
+    const rows = ['sessionName,modeOrPreset,targetUrl,tabsOpened,scrolls,clicks,errors,durationSec,stopReason']
+      .concat(reps.map((r) => [
+        JSON.stringify(r.sessionName || ''), JSON.stringify(r.modeOrPreset || ''), JSON.stringify(r.targetUrl || ''),
+        r.tabsOpened, r.scrolls, r.clicks, r.errors, r.durationSec, JSON.stringify(r.stopReason || ''),
+      ].join(',')));
+    const res = await api.saveTextFile({ defaultName: 'orbital-run-history.csv', content: rows.join('\n') });
+    if (!res.canceled) showToast('Run history CSV exported');
+  };
+  $('btn-export-workspace').onclick = async () => {
+    const json = await api.exportWorkspace();
+    const res = await api.saveTextFile({ defaultName: 'orbital-pc-backup.json', content: json });
+    if (!res.canceled) showToast('Workspace backup saved');
+  };
+  $('btn-import-workspace').onclick = async () => {
+    const picked = await api.pickTextFile({ title: 'Restore Orbital Backup (.json)', extensions: ['json'] });
+    if (picked.canceled || !picked.content) return;
+    try {
+      const sum = await api.importWorkspace(picked.content);
+      showToast(`Restored: ${sum.proxies} proxies, ${sum.schedules} schedules, ${sum.workflows} workflows`);
+    } catch (e) { showToast(`Restore failed: ${e.message}`); }
   };
 
   $('btn-save-settings').onclick = async () => {
     await api.updateSettings({
       browserPreference: $('set-browser-pref').value,
       maxConcurrentLiveTabs: Math.max(1, Math.min(12, Number($('set-max-concurrent').value || 6))),
+      ramThresholdPct: Math.max(55, Math.min(95, Number($('set-ram-threshold').value || 85))),
     });
     showToast('Settings saved');
   };
-
   $('btn-clear-cooldowns').onclick = async () => {
     await api.clearCooldowns();
     showToast('24h IP cooldowns cleared');
   };
 
+  // Real-time listeners & Bootstrap
   api.onStateUpdated((next) => {
     appData = next;
     renderAll();
   });
-
   api.onBrowserInstallLog((line) => {
     const logBox = $('browser-install-log');
     logBox.classList.remove('hidden');
@@ -572,12 +1449,8 @@
 
   api.getAll().then((initial) => {
     appData = initial;
-    populatePresetsDropdown();
-    const org = initial.state.organicConfig || {};
-    $('org-enabled').checked = Boolean(org.enabled);
-    $('org-source-mode').value = org.sourceMode || 'MIX';
-    $('org-speed').value = String(org.speedMultiplier || 1.0);
-    $('org-keywords').value = (org.keywords || []).join(', ');
+    renderLinkRows('auto-links-list', linkRows, 'auto-links-count');
+    syncSelectedPresetSteps();
     renderAll();
   });
 })();

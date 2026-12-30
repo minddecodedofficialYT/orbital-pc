@@ -38,18 +38,88 @@ function defaultOrganicConfig() {
     mixSearchPct: 50,
     mixSocialPct: 30,
     mixDirectPct: 20,
-    searchEngines: ['Google', 'DuckDuckGo', 'Bing', 'Brave'],
+    searchEngines: ['Google', 'Bing', 'DuckDuckGo', 'Yahoo', 'Brave', 'Startpage'],
     keywords: [],
-    socialPlatforms: ['Facebook', 'X', 'Reddit', 'YouTube'],
+    socialPlatforms: ['Facebook', 'Instagram', 'X', 'Reddit', 'Pinterest', 'Telegram', 'YouTube', 'LinkedIn'],
     homepageFirstChancePct: 25,
-    utmTaggingEnabled: true,
+    utmTaggingEnabled: false,
     ownSocialUrls: [],
-    entryVariant: 'RANDOM', // HOME_ONLY | HOME_POST | RANDOM
+    entryVariant: 'RANDOM', // HOME_ONLY | HOME_PLUS_POST | RANDOM
     outboundShimEnabled: true,
-    geoLockEnabled: true,
     speedMultiplier: 1.0,
-    returningVisitorChancePct: 20,
+    returningVisitorChancePct: 25,
+    internalLinkClickChancePct: 35,
+    bounceRatePct: 35,
+    dayNightScheduleEnabled: false,
+    burstModeEnabled: false,
+    zeroGapsGuardEnabled: true,
+    geoLockEnabled: false,
+    realInputEnabled: true,
   };
+}
+
+function normalizeLinkEntries(linkEntries, urlsText = '') {
+  const out = [];
+  const seen = new Set();
+  const pushEntry = (rawUrl, workflowKey = null, customSteps = null) => {
+    let clean = String(rawUrl || '').trim();
+    if (!clean) return;
+    if (!clean.includes('://')) clean = `https://${clean}`;
+    try {
+      new URL(clean);
+    } catch {
+      return;
+    }
+    const key = `${clean.toLowerCase()}|${workflowKey || ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      url: clean,
+      workflowKey: workflowKey || null,
+      customSteps: Array.isArray(customSteps) && customSteps.length ? customSteps : null,
+    });
+  };
+  if (Array.isArray(linkEntries) && linkEntries.length) {
+    for (const row of linkEntries) {
+      if (row && typeof row === 'object') {
+        pushEntry(row.url, row.workflowKey || null, row.customSteps || null);
+      } else if (typeof row === 'string') {
+        pushEntry(row);
+      }
+    }
+  }
+  if (!out.length && urlsText) {
+    for (const piece of String(urlsText).split(/[\r\n,]+/)) {
+      pushEntry(piece);
+    }
+  }
+  return out;
+}
+
+function parseBulkLinksText(rawText) {
+  const tokens = String(rawText || '').split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+  const valid = [];
+  const invalid = [];
+  const seen = new Set();
+  for (const t of tokens) {
+    let clean = t;
+    if (!clean.includes('://')) clean = `https://${clean}`;
+    try {
+      const u = new URL(clean);
+      if (!u.hostname || !u.hostname.includes('.')) {
+        invalid.push(t);
+        continue;
+      }
+      const norm = u.toString();
+      if (!seen.has(norm.toLowerCase())) {
+        seen.add(norm.toLowerCase());
+        valid.push(norm);
+      }
+    } catch {
+      invalid.push(t);
+    }
+  }
+  return { valid, invalid };
 }
 
 function defaultState() {
@@ -62,11 +132,18 @@ function defaultState() {
     customWorkflows: [],
     schedules: [],
     runReports: [],
+    organicVisitLogs: [],
     settings: {
       browserPreference: 'AUTO', // AUTO | CHROME | EDGE | CHROMIUM
       customBrowserPath: '',
       visibleBrowser: true,
       maxConcurrentLiveTabs: 6,
+      lowMemoryPause: true,
+      ramThresholdPct: 85,
+      refreshMinSec: 25,
+      refreshMaxSec: 60,
+      scrollMinSec: 4,
+      scrollMaxSec: 10,
       humanTiming: true,
       smartAutoClick: true,
       randomizedWaits: true,
@@ -254,8 +331,14 @@ class OrbitalStore {
       id: schedule.id || `sch_${crypto.randomUUID().slice(0, 8)}`,
       name: String(schedule.name || 'Scheduled Run').trim(),
       enabled: schedule.enabled !== false,
+      isAutoTimeEnabled: Boolean(schedule.isAutoTimeEnabled),
       timeHhMm: String(schedule.timeHhMm || '09:00'),
-      repeatMode: schedule.repeatMode || 'DAILY', // ONCE | DAILY | INTERVAL_MINUTES
+      earliestStart: String(schedule.earliestStart || '09:00'),
+      latestStart: String(schedule.latestStart || '18:00'),
+      gapMin: Math.max(1, Number(schedule.gapMin || 15)),
+      gapMax: Math.max(1, Number(schedule.gapMax || 45)),
+      repeatMask: Number(schedule.repeatMask || 0), // bitmask Mon=1..Sun=64, 0=use repeatMode
+      repeatMode: schedule.repeatMode || 'DAILY', // ONCE | DAILY | DAYS_MASK | INTERVAL_MINUTES
       intervalMinutes: Number(schedule.intervalMinutes || 60),
       spec: schedule.spec || {},
       lastRunAtMs: schedule.lastRunAtMs || 0,
@@ -285,6 +368,76 @@ class OrbitalStore {
     else this.state.customWorkflows.push(item);
     this.save();
     return item;
+  }
+
+  deleteCustomWorkflow(id) {
+    this.state.customWorkflows = this.state.customWorkflows.filter((w) => w.id !== id);
+    this.save();
+  }
+
+  addOrganicVisitLog(log) {
+    if (!Array.isArray(this.state.organicVisitLogs)) this.state.organicVisitLogs = [];
+    this.state.organicVisitLogs.unshift({
+      id: `olog_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+      createdAtMs: Date.now(),
+      hourOfDay: new Date().getHours(),
+      source: String(log.source || 'DIRECT'),
+      engineOrPlatform: String(log.engineOrPlatform || 'Direct'),
+      variant: String(log.variant || 'Default'),
+      refererUrl: String(log.refererUrl || ''),
+      shimUsed: Boolean(log.shimUsed),
+      bounced: Boolean(log.bounced),
+      scrollDepthPct: Number(log.scrollDepthPct || 0),
+      timingsJson: String(log.timingsJson || ''),
+      fallbackReason: String(log.fallbackReason || ''),
+      personaId: String(log.personaId || ''),
+      targetUrl: String(log.targetUrl || ''),
+    });
+    if (this.state.organicVisitLogs.length > 500) {
+      this.state.organicVisitLogs.length = 500;
+    }
+    this.save();
+  }
+
+  clearOrganicVisitLogs() {
+    this.state.organicVisitLogs = [];
+    this.save();
+  }
+
+  exportWorkspaceJson() {
+    return JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      app: 'Orbital-PC',
+      version: 10,
+      proxies: this.state.proxies,
+      otherIpFolders: this.state.otherIpFolders,
+      customWorkflows: this.state.customWorkflows,
+      schedules: this.state.schedules,
+      settings: this.state.settings,
+      organicConfig: this.state.organicConfig,
+    }, null, 2);
+  }
+
+  importWorkspaceJson(rawObj) {
+    const data = typeof rawObj === 'string' ? JSON.parse(rawObj) : rawObj;
+    if (!data || typeof data !== 'object') throw new Error('Invalid workspace backup JSON');
+    const base = defaultState();
+    if (Array.isArray(data.proxies)) this.state.proxies = data.proxies;
+    if (Array.isArray(data.otherIpFolders)) this.state.otherIpFolders = data.otherIpFolders;
+    if (Array.isArray(data.customWorkflows)) this.state.customWorkflows = data.customWorkflows;
+    if (Array.isArray(data.schedules)) this.state.schedules = data.schedules;
+    if (data.settings && typeof data.settings === 'object') {
+      this.state.settings = { ...base.settings, ...this.state.settings, ...data.settings };
+    }
+    if (data.organicConfig && typeof data.organicConfig === 'object') {
+      this.state.organicConfig = { ...base.organicConfig, ...data.organicConfig };
+    }
+    this.save();
+    return {
+      proxies: this.state.proxies.length,
+      schedules: this.state.schedules.length,
+      workflows: this.state.customWorkflows.length,
+    };
   }
 
   addRunReport(report) {
@@ -380,6 +533,8 @@ module.exports = {
   COOLDOWN_MS,
   SITE_FAIL_REST_MS,
   normalizeSiteDomain,
+  normalizeLinkEntries,
+  parseBulkLinksText,
   defaultOrganicConfig,
   OrbitalStore,
   parseBulkProxyLines,

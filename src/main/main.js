@@ -1,5 +1,6 @@
 'use strict';
 
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
@@ -7,6 +8,7 @@ const { OrbitalStore } = require('./storage');
 const { WORKFLOW_PRESETS, DEVICE_PRESETS } = require('../shared/presets');
 const { detectAvailableBrowser, installPlaywrightChromium } = require('./browserFinder');
 const { testProxyProfile, fetchServerFreeProxies } = require('./proxyEngine');
+const { DAY_NIGHT_HOURLY_WEIGHTS } = require('./organicEngine');
 const { AutomationRunner } = require('./automationRunner');
 
 let mainWindow = null;
@@ -23,6 +25,9 @@ function getFullPayload() {
     store.state.settings.browserPreference,
     store.state.settings.customBrowserPath,
   );
+  const totalMemMb = Math.round(os.totalmem() / (1024 * 1024));
+  const freeMemMb = Math.round(os.freemem() / (1024 * 1024));
+  const ramUsedPct = totalMemMb ? Math.round(((totalMemMb - freeMemMb) / totalMemMb) * 100) : 0;
   return {
     version: app.getVersion(),
     state: store.state,
@@ -30,6 +35,8 @@ function getFullPayload() {
     browser,
     workflowPresets: WORKFLOW_PRESETS,
     devicePresetsCount: DEVICE_PRESETS.length,
+    organicCurveWeights: DAY_NIGHT_HOURLY_WEIGHTS,
+    systemInfo: { totalMemMb, freeMemMb, ramUsedPct, cpus: os.cpus().length },
   };
 }
 
@@ -94,12 +101,32 @@ app.whenReady().then(() => {
 
   ipcMain.handle('orbital:pickProxyTxtFile', async () => {
     const picked = await dialog.showOpenDialog(mainWindow, {
-      title: 'Select Proxy List (.txt)',
+      title: 'Select Text File (.txt / .csv)',
       properties: ['openFile'],
-      filters: [{ name: 'Text Files', extensions: ['txt', 'csv'] }],
+      filters: [{ name: 'Text / Data Files', extensions: ['txt', 'csv', 'json'] }],
     });
     if (picked.canceled || !picked.filePaths.length) return { canceled: true, content: '' };
-    return { canceled: false, content: fs.readFileSync(picked.filePaths[0], 'utf8') };
+    return { canceled: false, content: fs.readFileSync(picked.filePaths[0], 'utf8'), filePath: picked.filePaths[0] };
+  });
+
+  ipcMain.handle('orbital:pickTextFile', async (_, { title = 'Select File', extensions = ['txt', 'csv', 'json'] } = {}) => {
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title,
+      properties: ['openFile'],
+      filters: [{ name: 'Supported Files', extensions }],
+    });
+    if (picked.canceled || !picked.filePaths.length) return { canceled: true, content: '' };
+    return { canceled: false, content: fs.readFileSync(picked.filePaths[0], 'utf8'), filePath: picked.filePaths[0] };
+  });
+
+  ipcMain.handle('orbital:saveTextFile', async (_, { defaultName = 'orbital-export.txt', content = '' } = {}) => {
+    const saved = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save File',
+      defaultPath: defaultName,
+    });
+    if (saved.canceled || !saved.filePath) return { canceled: true };
+    fs.writeFileSync(saved.filePath, String(content || ''), 'utf8');
+    return { canceled: false, filePath: saved.filePath };
   });
 
   ipcMain.handle('orbital:deleteProxy', (_, proxyId) => {
@@ -146,6 +173,67 @@ app.whenReady().then(() => {
     const saved = store.saveCustomWorkflow(wf);
     broadcastState();
     return saved;
+  });
+
+  ipcMain.handle('orbital:deleteCustomWorkflow', (_, id) => {
+    store.deleteCustomWorkflow(id);
+    broadcastState();
+    return { ok: true };
+  });
+
+  ipcMain.handle('orbital:clearOrganicLogs', () => {
+    store.clearOrganicVisitLogs();
+    broadcastState();
+    return { ok: true };
+  });
+
+  ipcMain.handle('orbital:runScheduleNow', async (_, scheduleId) => {
+    const sch = (store.state.schedules || []).find((x) => x.id === scheduleId);
+    if (!sch) throw new Error('Schedule not found');
+    sch.lastRunAtMs = Date.now();
+    store.save();
+    const id = await runner.startSession({ ...(sch.spec || {}), sessionName: `${sch.name} (Manual Run)` });
+    broadcastState();
+    return { ok: true, sessionId: id };
+  });
+
+  ipcMain.handle('orbital:addLiveTab', async (_, sessionId) => {
+    const res = await runner.addLiveTab(sessionId);
+    broadcastState();
+    return res;
+  });
+
+  ipcMain.handle('orbital:refreshAllTabs', async (_, sessionId) => runner.refreshAllTabs(sessionId));
+  ipcMain.handle('orbital:rotateAllTabs', async (_, sessionId) => runner.rotateAllTabs(sessionId));
+  ipcMain.handle('orbital:tabAction', async (_, { sessionId, tabId, action }) => runner.tabAction(sessionId, tabId, action));
+
+  ipcMain.handle('orbital:bulkTestProxies', async (_, { proxyIds = [] } = {}) => {
+    const targets = store.state.proxies.filter((p) => !proxyIds.length || proxyIds.includes(p.id)).slice(0, 40);
+    let reachable = 0;
+    const chunkSize = 5;
+    for (let i = 0; i < targets.length; i += chunkSize) {
+      const batch = targets.slice(i, i + chunkSize);
+      await Promise.all(batch.map(async (proxy) => {
+        const result = await testProxyProfile(proxy);
+        if (result.status === 'REACHABLE') reachable += 1;
+        store.addOrUpdateProxy({
+          ...proxy,
+          lastTestStatus: result.status,
+          lastLatencyMs: result.latencyMs,
+          lastExitIp: result.exitIp || proxy.lastExitIp,
+          lastTestedAtMs: Date.now(),
+        });
+      }));
+      broadcastState();
+    }
+    return { tested: targets.length, reachable };
+  });
+
+  ipcMain.handle('orbital:exportWorkspace', () => store.exportWorkspaceJson());
+  ipcMain.handle('orbital:importWorkspace', (_, rawJson) => {
+    const summary = store.importWorkspaceJson(rawJson);
+    broadcastState();
+    return summary;
   });
 
   ipcMain.handle('orbital:updateSettings', (_, patch) => {

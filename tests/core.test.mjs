@@ -18,11 +18,18 @@ const {
   pickPresetForTab,
   resolveScreenGeometry,
 } = require('../src/shared/presets');
-const { OrbitalStore, normalizeSiteDomain, parseBulkProxyLines } = require('../src/main/storage');
+const {
+  OrbitalStore,
+  normalizeSiteDomain,
+  normalizeLinkEntries,
+  parseBulkLinksText,
+  parseBulkProxyLines,
+  defaultOrganicConfig,
+} = require('../src/main/storage');
 const { buildMixedPoolCandidates, isBlockedExfiltrationUrl } = require('../src/main/proxyEngine');
 const { buildContextStealthScript } = require('../src/main/fingerprintEngine');
 const { findChromeExeRecursive, detectAvailableBrowser } = require('../src/main/browserFinder');
-const { chooseOrganicChannel } = require('../src/main/organicEngine');
+const { chooseOrganicChannel, DAY_NIGHT_HOURLY_WEIGHTS } = require('../src/main/organicEngine');
 
 test('presets count 35 across mobile, tablet, desktop and clampNavigatorDeviceMemoryGb never returns 6 or 16', () => {
   assert.equal(DEVICE_PRESETS.length, 35);
@@ -207,6 +214,52 @@ test('findChromeExeRecursive locates nested executable and detectAvailableBrowse
     assert.equal(customDetect.found, true);
     assert.equal(customDetect.path, fakeBin);
     assert.equal(customDetect.kind, 'CUSTOM');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('multi-link normalization, bulk links parser, organic visit analytics & schedule/backup persistence', () => {
+  const parsed = parseBulkLinksText('glowwithyou.in\nhttps://example.com/p1, badword\nhttps://glowwithyou.in');
+  assert.equal(parsed.valid.length, 2);
+  assert.equal(parsed.invalid.length, 1);
+
+  const normalized = normalizeLinkEntries([
+    { url: 'site1.com/a', workflowKey: 'ADS_WALA' },
+    { url: 'https://site2.com/b', workflowKey: 'DIRECT_LINK' },
+  ]);
+  assert.equal(normalized.length, 2);
+  assert.equal(normalized[0].url, 'https://site1.com/a');
+  assert.equal(normalized[1].workflowKey, 'DIRECT_LINK');
+
+  assert.equal(DAY_NIGHT_HOURLY_WEIGHTS.length, 24);
+  const orgDef = defaultOrganicConfig();
+  assert.ok(orgDef.searchEngines.includes('Startpage'));
+  assert.equal(orgDef.socialPlatforms.length, 8);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-pc-full-'));
+  try {
+    const store = new OrbitalStore(tmpDir);
+    store.addOrganicVisitLog({ source: 'SEARCH', engineOrPlatform: 'Google', variant: 'SERP Click', refererUrl: 'https://www.google.com/', shimUsed: false, bounced: false, personaId: 'p1', targetUrl: 'https://example.com' });
+    assert.equal(store.state.organicVisitLogs.length, 1);
+
+    const sch = store.saveSchedule({
+      name: 'Morning Run',
+      isAutoTimeEnabled: true,
+      earliestStart: '08:00',
+      latestStart: '12:00',
+      repeatMask: 5,
+      repeatMode: 'DAYS_MASK',
+      spec: { linkEntries: normalized, urlsText: 'https://site1.com/a' },
+    });
+    assert.equal(sch.repeatMask, 5);
+    assert.equal(sch.isAutoTimeEnabled, true);
+
+    const exported = store.exportWorkspaceJson();
+    store.deleteSchedule(sch.id);
+    assert.equal(store.state.schedules.length, 0);
+    const restored = store.importWorkspaceJson(exported);
+    assert.equal(restored.schedules, 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

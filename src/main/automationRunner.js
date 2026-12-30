@@ -1,12 +1,37 @@
 'use strict';
 
+const os = require('os');
 const crypto = require('crypto');
 const { WORKFLOW_PRESETS, REGION_CATALOG, pickPresetForTab, resolveScreenGeometry, isPrivateOrLocalIp, alignPresetToEngineVersion } = require('../shared/presets');
-const { normalizeSiteDomain } = require('./storage');
+const { normalizeSiteDomain, normalizeLinkEntries } = require('./storage');
 const { detectAvailableBrowser } = require('./browserFinder');
 const { verifyExitIpAndRegion, buildMixedPoolCandidates, isBlockedExfiltrationUrl } = require('./proxyEngine');
 const { buildContextStealthScript } = require('./fingerprintEngine');
 const { performOrganicEntry } = require('./organicEngine');
+
+function hhMmToMinutes(hhMm) {
+  const m = String(hhMm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return -1;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return -1;
+  return h * 60 + min;
+}
+
+function isWithinTimeWindow(curMin, startHhMm, endHhMm) {
+  const s = hhMmToMinutes(startHhMm);
+  const e = hhMmToMinutes(endHhMm);
+  if (s < 0 || e < 0) return true;
+  if (s <= e) return curMin >= s && curMin <= e;
+  return curMin >= s || curMin <= e;
+}
+
+function getSystemRamUsedPct() {
+  const total = os.totalmem();
+  const free = os.freemem();
+  if (!total) return 0;
+  return Math.round(((total - free) / total) * 100);
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, Math.max(20, ms)));
@@ -151,23 +176,38 @@ class AutomationRunner {
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
     const curHhMm = `${hh}:${mm}`;
+    const curMin = now.getHours() * 60 + now.getMinutes();
     const nowMs = Date.now();
+    // Day bitmask matching Android ScheduleEditorDialog: Mon=1, Tue=2, Wed=4, Thu=8, Fri=16, Sat=32, Sun=64
+    const jsDay = now.getDay(); // 0=Sun..6=Sat
+    const dayBit = jsDay === 0 ? 64 : (1 << (jsDay - 1));
 
     for (const sch of this.store.state.schedules) {
       if (!sch.enabled) continue;
       if (nowMs - (sch.lastRunAtMs || 0) < 60000) continue;
 
+      const mask = Number(sch.repeatMask || 0);
+      if (mask > 0 && (mask & dayBit) === 0) continue;
+
       let due = false;
       if (sch.repeatMode === 'INTERVAL_MINUTES') {
         const gapMs = Math.max(5, Number(sch.intervalMinutes || 60)) * 60000;
         due = nowMs - (sch.lastRunAtMs || 0) >= gapMs;
+      } else if (sch.isAutoTimeEnabled) {
+        const inWin = isWithinTimeWindow(curMin, sch.earliestStart || '09:00', sch.latestStart || '18:00');
+        if (inWin) {
+          const minGap = Math.max(1, Number(sch.gapMin || 15));
+          const maxGap = Math.max(minGap, Number(sch.gapMax || 45));
+          const chosenGapMs = ((minGap + maxGap) * 0.5) * 60000;
+          due = !sch.lastRunAtMs || (nowMs - sch.lastRunAtMs >= chosenGapMs);
+        }
       } else {
         due = sch.timeHhMm === curHhMm && (nowMs - (sch.lastRunAtMs || 0) > 120000);
       }
 
       if (due) {
         sch.lastRunAtMs = nowMs;
-        if (sch.repeatMode === 'ONCE') sch.enabled = false;
+        if (sch.repeatMode === 'ONCE' && mask === 0) sch.enabled = false;
         this.store.save();
         this.startSession({
           ...(sch.spec || {}),
@@ -213,16 +253,16 @@ class AutomationRunner {
       throw new Error('No Chrome, Edge, or Playwright Chromium found. Click "Install Chromium" on Home first.');
     }
 
-    const urls = String(rawSpec.urlsText || '')
-      .split(/[\n,]/)
-      .map((u) => u.trim())
-      .filter(Boolean)
-      .map((u) => (u.includes('://') ? u : `https://${u}`));
-
+    const linkEntries = normalizeLinkEntries(rawSpec.linkEntries, rawSpec.urlsText);
+    const urls = linkEntries.map((x) => x.url);
     if (!urls.length) throw new Error('Enter at least one valid target URL before starting.');
 
+    const autoMode = Boolean(rawSpec.autoMode);
+    const tabMin = Math.max(1, Math.min(20, Number(rawSpec.tabMin || rawSpec.tabCount || 2)));
+    const tabMax = Math.max(tabMin, Math.min(20, Number(rawSpec.tabMax || rawSpec.tabCount || 4)));
+    const tabCount = autoMode ? Math.round(randRange(tabMin, tabMax)) : Math.max(1, Math.min(20, Number(rawSpec.tabCount || 2)));
+
     const sessionId = `ses_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6)}`;
-    const tabCount = Math.max(1, Math.min(20, Number(rawSpec.tabCount || 2)));
     const session = {
       id: sessionId,
       name: rawSpec.sessionName || `Session ${this.store.state.settings.stats.sessions + 1}`,
@@ -233,6 +273,7 @@ class AutomationRunner {
       customJs: String(rawSpec.customJs || ''),
       targetUrl: urls[0],
       urls,
+      linkEntries,
       startedAtMs: Date.now(),
       cycles: 0,
       tabsOpened: 0,
@@ -244,6 +285,8 @@ class AutomationRunner {
       logs: [],
       spec: rawSpec,
       contexts: new Set(),
+      liveTabs: new Map(),
+      usedPresetIds: new Set(),
       browser: null,
       stopped: false,
     };
@@ -272,13 +315,31 @@ class AutomationRunner {
           ],
         });
 
-        const autoMode = Boolean(rawSpec.autoMode);
         const maxCycles = autoMode ? Math.max(1, Number(rawSpec.autoCycles || 5)) : 1;
+        const runWindowMode = String(rawSpec.runWindowMode || 'NONE');
+        const durationLimitMs = runWindowMode === 'DURATION' ? Math.max(5, Number(rawSpec.durationMinutes || 60)) * 60000 : 0;
 
         for (let cycle = 1; cycle <= maxCycles && !session.stopped; cycle++) {
+          if (durationLimitMs > 0 && (Date.now() - session.startedAtMs) >= durationLimitMs) {
+            session.statusMessage = 'Run window duration reached cleanly.';
+            this.pushSessionLog(session, session.statusMessage);
+            break;
+          }
+          if (runWindowMode === 'TIME_WINDOW') {
+            const now = new Date();
+            const curMin = now.getHours() * 60 + now.getMinutes();
+            if (!isWithinTimeWindow(curMin, rawSpec.windowStartTime || '10:00', rawSpec.windowEndTime || '14:00')) {
+              session.statusMessage = `Outside configured Time Window (${rawSpec.windowStartTime || '10:00'}–${rawSpec.windowEndTime || '14:00'}).`;
+              this.pushSessionLog(session, session.statusMessage);
+              break;
+            }
+          }
+
           session.cycles = cycle;
-          session.statusMessage = `Cycle ${cycle}/${maxCycles} running`;
-          const usedPresetIds = new Set();
+          const cycleTabCount = autoMode ? Math.round(randRange(tabMin, tabMax)) : tabCount;
+          session.statusMessage = `Cycle ${cycle}/${maxCycles} running (${cycleTabCount} tabs)`;
+          const usedPresetIds = session.usedPresetIds;
+          usedPresetIds.clear();
 
           const poolResult = buildMixedPoolCandidates(
             this.store.state.proxies,
@@ -295,10 +356,19 @@ class AutomationRunner {
 
           // Launch tabs staggered to avoid burst fingerprint spikes
           const tabPromises = [];
-          const activeCap = Math.min(tabCount, Math.max(1, Number(settings.maxConcurrentLiveTabs || 6)));
+          const activeCap = Math.min(cycleTabCount, Math.max(1, Number(settings.maxConcurrentLiveTabs || 6)));
           const running = [];
+          const lowMemEnabled = rawSpec.lowMemoryPause !== undefined ? Boolean(rawSpec.lowMemoryPause) : Boolean(settings.lowMemoryPause);
+          const ramThreshold = Math.max(55, Math.min(95, Number(settings.ramThresholdPct || 85)));
 
-          for (let idx = 0; idx < tabCount && !session.stopped; idx++) {
+          for (let idx = 0; idx < cycleTabCount && !session.stopped; idx++) {
+            if (lowMemEnabled) {
+              const ramPct = getSystemRamUsedPct();
+              if (ramPct >= ramThreshold) {
+                this.pushSessionLog(session, `RAM guard paused new tab (${ramPct}% >= ${ramThreshold}%), waiting 4s...`);
+                await sleep(4000);
+              }
+            }
             const targetUrl = urls[idx % urls.length];
             const proxyCandidate = poolResult.mode === 'PROXY'
               ? poolResult.ordered[idx % poolResult.ordered.length]
@@ -312,6 +382,7 @@ class AutomationRunner {
                 session,
                 tabIndex: idx,
                 targetUrl,
+                linkEntries: session.linkEntries,
                 proxyCandidate,
                 usedPresetIds,
               });
@@ -330,7 +401,11 @@ class AutomationRunner {
 
           await Promise.allSettled(tabPromises);
           if (!session.stopped && cycle < maxCycles) {
-            const waitCycleMs = Math.round(randRange(4000, 9000));
+            const gapMinSec = Math.max(4, Number(rawSpec.gapMinMin || 0) * 10);
+            const gapMaxSec = Math.max(gapMinSec + 4, Number(rawSpec.gapMaxMin || 0) * 15);
+            const waitCycleMs = rawSpec.autoMode && (rawSpec.gapMinMin || rawSpec.gapMaxMin)
+              ? Math.round(randRange(Math.min(gapMinSec, 60) * 1000, Math.min(gapMaxSec, 180) * 1000))
+              : Math.round(randRange(4000, 9000));
             session.statusMessage = `Cycle ${cycle} complete. Waiting ${(waitCycleMs / 1000).toFixed(1)}s before fresh wipe & IP...`;
             this.emitUpdate(this.getPublicSnapshot());
             await sleep(waitCycleMs);
@@ -375,7 +450,7 @@ class AutomationRunner {
     return sessionId;
   }
 
-  async executeTabLifecycle({ session, tabIndex, targetUrl, proxyCandidate, usedPresetIds }) {
+  async executeTabLifecycle({ session, tabIndex, targetUrl, linkEntries, proxyCandidate, usedPresetIds }) {
     const seed = Math.floor(Math.random() * 0x7FFFFFFF);
     const mixChoice = String(session.spec.deviceMix || 'MIXED');
     const category = mixChoice === 'DESKTOP'
@@ -387,7 +462,7 @@ class AutomationRunner {
           : (tabIndex % 4 === 3 ? 'DESKTOP' : 'MOBILE');
 
     const tabEntry = {
-      id: `tab_${session.cycles}_${tabIndex + 1}`,
+      id: `tab_${session.cycles}_${tabIndex + 1}_${Math.random().toString(16).slice(2, 6)}`,
       title: `Tab ${tabIndex + 1} (${category})`,
       status: 'Verifying IP...',
       exitIp: proxyCandidate ? 'Verifying...' : 'DIRECT',
@@ -532,91 +607,102 @@ class AutomationRunner {
       });
       await context.addInitScript(initJs);
       const page = await context.newPage();
+      session.liveTabs.set(tabEntry.id, { page, context, tabEntry, targetUrl });
 
-      // Organic Entry or direct navigation
+      const linksPlan = Array.isArray(linkEntries) && linkEntries.length
+        ? linkEntries
+        : [{ url: targetUrl, workflowKey: null, customSteps: null }];
       const orgCfg = session.spec.organic || this.store.state.organicConfig;
-      if (orgCfg && orgCfg.enabled) {
-        tabEntry.status = 'Organic Entry';
-        tabEntry.stepLabel = 'Organic pre-entry';
-        this.emitUpdate(this.getPublicSnapshot());
-        const orgRes = await performOrganicEntry({
-          page,
-          targetUrl,
-          config: orgCfg,
-          logFn: (m) => this.pushSessionLog(session, `Tab ${tabIndex + 1}: ${m}`),
-          isStopped: () => session.stopped,
-        });
-        tabEntry.status = orgRes.entryType;
-      } else {
-        tabEntry.status = 'Loading Target';
-        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 35000 });
-      }
-      tabEntry.currentUrl = page.url();
-      this.emitUpdate(this.getPublicSnapshot());
+      const settings = this.store.state.settings || {};
+      const speedMult = orgCfg && orgCfg.enabled ? Math.max(0.7, Math.min(1.4, Number(orgCfg.speedMultiplier || 1))) : 1.0;
+      const humanTiming = session.spec.humanTiming !== undefined ? Boolean(session.spec.humanTiming) : Boolean(settings.humanTiming !== false);
+      const smartAutoClick = session.spec.smartAutoClick !== undefined ? Boolean(session.spec.smartAutoClick) : Boolean(settings.smartAutoClick !== false);
+      const randomizedWaits = session.spec.randomizedWaits !== undefined ? Boolean(session.spec.randomizedWaits) : Boolean(settings.randomizedWaits !== false);
+      const refreshMin = Math.max(5, Number(session.spec.refreshMinSec || settings.refreshMinSec || 25));
+      const refreshMax = Math.max(refreshMin, Number(session.spec.refreshMaxSec || settings.refreshMaxSec || 60));
+      const scrollMin = Math.max(2, Number(session.spec.scrollMinSec || settings.scrollMinSec || 4));
+      const scrollMax = Math.max(scrollMin, Number(session.spec.scrollMaxSec || settings.scrollMaxSec || 10));
 
-      // Execute Workflow / Mode steps
-      const steps = session.customSteps && session.customSteps.length
-        ? session.customSteps
-        : (WORKFLOW_PRESETS[session.workflowPresetId] || WORKFLOW_PRESETS.ADS_WALA).steps;
+      for (let linkIdx = 0; linkIdx < linksPlan.length && !session.stopped; linkIdx++) {
+        const planItem = linksPlan[linkIdx];
+        const linkUrl = planItem.url;
+        tabEntry.currentUrl = linkUrl;
+        let orgRes = null;
 
-      if (session.mode === 'CUSTOM_JS' && session.customJs) {
-        tabEntry.stepLabel = 'Running Custom JS';
-        await page.evaluate((code) => { try { eval(code); } catch (e) {} }, session.customJs);
-        await sleep(3000);
-      } else {
-        const speedMult = orgCfg && orgCfg.enabled ? Math.max(0.7, Math.min(1.4, Number(orgCfg.speedMultiplier || 1))) : 1.0;
-        for (let sIdx = 0; sIdx < steps.length && !session.stopped; sIdx++) {
-          const st = steps[sIdx];
-          const label = String(st.label || '');
-          const low = label.toLowerCase();
-          tabEntry.stepLabel = `Step ${sIdx + 1}/${steps.length}: ${label}`;
-          tabEntry.currentUrl = page.url();
+        if (linkIdx === 0 && orgCfg && orgCfg.enabled) {
+          tabEntry.status = 'Organic Entry';
+          tabEntry.stepLabel = 'Organic pre-entry';
           this.emitUpdate(this.getPublicSnapshot());
+          orgRes = await performOrganicEntry({
+            page,
+            targetUrl: linkUrl,
+            config: orgCfg,
+            logFn: (m) => this.pushSessionLog(session, `Tab ${tabIndex + 1}: ${m}`),
+            isStopped: () => session.stopped,
+          });
+          tabEntry.status = orgRes.entryType;
+        } else {
+          tabEntry.status = linksPlan.length > 1 ? `Link ${linkIdx + 1}/${linksPlan.length}` : 'Loading Target';
+          await page.goto(linkUrl, { waitUntil: 'domcontentloaded', timeout: 35000 });
+        }
+        tabEntry.currentUrl = page.url();
+        this.emitUpdate(this.getPublicSnapshot());
 
-          if (low.startsWith('randomized waits')) {
-            const m = low.match(/(\d+)\s*-\s*(\d+)/);
-            const lo = m ? Number(m[1]) : 4;
-            const hi = m ? Number(m[2]) : 12;
-            const sec = randRange(lo, hi) * speedMult;
-            // Subtle micro-pointer move mid-wait
-            await sleep(sec * 500);
-            await page.mouse.move(randRange(60, geom.viewportWidth - 60), randRange(120, geom.viewportHeight - 120)).catch(() => {});
-            await sleep(sec * 500);
-          } else if (low.startsWith('wait ')) {
-            const m = low.match(/(\d+)/);
-            const sec = (m ? Number(m[1]) : 4) * speedMult;
-            await sleep(sec * 1000);
-          } else if (low.startsWith('scroll')) {
-            const rMatch = low.match(/(\d+)\s*-\s*(\d+)/);
-            const sMatch = low.match(/(\d+)/);
-            const pct = low.includes('bottom') ? 95 : (rMatch ? Math.round(randRange(Number(rMatch[1]), Number(rMatch[2]))) : (sMatch ? Number(sMatch[1]) : 50));
-            await slowReadScrollToPercent(page, pct, speedMult, () => session.stopped);
-            session.scrolls += 1;
-            this.store.incrementStats({ scrolls: 1 });
-          } else if (low.includes('overlay') || low.includes('dismiss banners')) {
-            await dismissCommonOverlays(page);
-            await sleep(900);
-          } else if (low.includes('open post') || low.includes('internal link') || low.includes('smart auto-click') || low.includes('ad link click')) {
-            const res = await pickAndClickSameDomainLink(page, seed + sIdx);
-            if (res.clicked) {
-              session.clicks += 1;
-              this.store.incrementStats({ clicks: 1 });
-              this.pushSessionLog(session, `Tab ${tabIndex + 1}: clicked link -> ${res.href}`);
-            }
-          } else if (low.startsWith('go back')) {
-            await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-            await sleep(1200);
-          } else if (low.includes('landing activity')) {
-            await slowReadScrollToPercent(page, 35, speedMult, () => session.stopped);
-            await sleep(randRange(4000, 8000) * speedMult);
-            await slowReadScrollToPercent(page, 68, speedMult, () => session.stopped);
-            session.scrolls += 2;
-            this.store.incrementStats({ scrolls: 2 });
-          } else if (low.includes('pause scroll')) {
-            await sleep(randRange(2000, 4000) * speedMult);
-          } else {
-            await sleep(1800 * speedMult);
-          }
+        // Determine per-link steps vs global session mode
+        const resolved = this.resolveStepsForLink(planItem, session);
+        if (resolved.kind === 'CUSTOM_JS' && session.customJs) {
+          tabEntry.stepLabel = 'Running Custom JS';
+          await page.evaluate((code) => { try { eval(code); } catch (e) {} }, session.customJs);
+          await sleep(3000);
+        } else if (resolved.kind === 'MODE') {
+          await this.executeNonWorkflowMode({
+            mode: resolved.mode,
+            page,
+            tabEntry,
+            session,
+            tabIndex,
+            seed: seed + linkIdx * 17,
+            geom,
+            speedMult,
+            humanTiming,
+            smartAutoClick,
+            refreshMin,
+            refreshMax,
+            scrollMin,
+            scrollMax,
+          });
+        } else {
+          await this.executeWorkflowSteps({
+            steps: resolved.steps,
+            page,
+            tabEntry,
+            session,
+            tabIndex,
+            linkLabel: linksPlan.length > 1 ? `L${linkIdx + 1} ` : '',
+            seed: seed + linkIdx * 31,
+            geom,
+            speedMult,
+            humanTiming,
+            smartAutoClick,
+            randomizedWaits,
+          });
+        }
+
+        if (orgRes) {
+          const bounced = Math.random() * 100 < Number(orgCfg.bounceRatePct || 35);
+          this.store.addOrganicVisitLog({
+            source: orgRes.source || 'DIRECT',
+            engineOrPlatform: orgRes.engineOrPlatform || 'Direct',
+            variant: orgRes.variant || 'Default',
+            refererUrl: orgRes.referer || '',
+            shimUsed: Boolean(orgRes.shimUsed),
+            bounced,
+            scrollDepthPct: 65,
+            timingsJson: orgRes.timingsJson || '{}',
+            fallbackReason: orgRes.fallbackReason || '',
+            personaId: preset.id,
+            targetUrl: linkUrl,
+          });
         }
       }
 
@@ -629,7 +715,7 @@ class AutomationRunner {
       session.errors += 1;
       this.pushSessionLog(session, `Tab ${tabIndex + 1} error: ${err.message}`);
     } finally {
-      // Full wipe: closing Playwright BrowserContext completely discards cookies, cache, storage & IDB
+      session.liveTabs.delete(tabEntry.id);
       if (context) {
         session.contexts.delete(context);
         await context.close().catch(() => {});
@@ -638,12 +724,271 @@ class AutomationRunner {
     }
   }
 
+  resolveStepsForLink(planItem, session) {
+    const key = planItem && planItem.workflowKey;
+    if (key) {
+      if (key.startsWith('custom:') || key.startsWith('CUSTOM:')) {
+        const id = key.slice(7);
+        const cw = (this.store.state.customWorkflows || []).find((x) => x.id === id);
+        if (cw && cw.steps && cw.steps.length) {
+          return { kind: 'WORKFLOW', steps: cw.steps };
+        }
+      }
+      if (WORKFLOW_PRESETS[key]) {
+        return { kind: 'WORKFLOW', steps: WORKFLOW_PRESETS[key].steps };
+      }
+    }
+    if (session.mode === 'CUSTOM_JS') return { kind: 'CUSTOM_JS' };
+    if (session.mode && session.mode !== 'WORKFLOW') return { kind: 'MODE', mode: session.mode };
+    const steps = session.customSteps && session.customSteps.length
+      ? session.customSteps
+      : (WORKFLOW_PRESETS[session.workflowPresetId] || WORKFLOW_PRESETS.ADS_WALA).steps;
+    return { kind: 'WORKFLOW', steps };
+  }
+
+  async executeNonWorkflowMode({ mode, page, tabEntry, session, tabIndex, seed, geom, speedMult, humanTiming, smartAutoClick, refreshMin, refreshMax, scrollMin, scrollMax }) {
+    const dwellScrollMs = () => randRange(scrollMin, scrollMax) * 1000 * speedMult;
+    const dwellRefreshMs = () => randRange(refreshMin, refreshMax) * 1000 * speedMult;
+
+    if (mode === 'SCROLL_REFRESH') {
+      tabEntry.stepLabel = 'Scroll + Refresh: reading';
+      this.emitUpdate(this.getPublicSnapshot());
+      await slowReadScrollToPercent(page, Math.round(randRange(35, 75)), speedMult, () => session.stopped);
+      session.scrolls += 1;
+      this.store.incrementStats({ scrolls: 1 });
+      await sleep(dwellRefreshMs());
+      if (session.stopped) return;
+      tabEntry.stepLabel = 'Scroll + Refresh: reloading';
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      this.store.incrementStats({ refreshes: 1 });
+      await sleep(dwellScrollMs());
+      await slowReadScrollToPercent(page, Math.round(randRange(50, 92)), speedMult, () => session.stopped);
+      session.scrolls += 1;
+      this.store.incrementStats({ scrolls: 1 });
+    } else if (mode === 'DEEP_READER') {
+      for (const pct of [28, 56, 86, 42]) {
+        if (session.stopped) return;
+        tabEntry.stepLabel = `Deep Reader: slow scroll ${pct}%`;
+        this.emitUpdate(this.getPublicSnapshot());
+        await slowReadScrollToPercent(page, pct, speedMult, () => session.stopped);
+        session.scrolls += 1;
+        this.store.incrementStats({ scrolls: 1 });
+        if (humanTiming) {
+          await page.mouse.move(randRange(80, geom.viewportWidth - 80), randRange(120, geom.viewportHeight - 120)).catch(() => {});
+        }
+        await sleep(dwellScrollMs());
+      }
+    } else if (mode === 'TAB_SWITCH') {
+      tabEntry.stepLabel = 'Tab Switch: reading & cycling focus';
+      await slowReadScrollToPercent(page, 40, speedMult, () => session.stopped);
+      session.scrolls += 1;
+      await page.bringToFront().catch(() => {});
+      await sleep(dwellScrollMs());
+      if (smartAutoClick) {
+        const res = await pickAndClickSameDomainLink(page, seed);
+        if (res.clicked) {
+          session.clicks += 1;
+          this.store.incrementStats({ clicks: 1 });
+          await sleep(dwellScrollMs());
+        }
+      }
+      await slowReadScrollToPercent(page, 78, speedMult, () => session.stopped);
+    } else {
+      // SMART_BROWSE
+      tabEntry.stepLabel = 'Smart Browse: dismissing overlays & scanning';
+      await dismissCommonOverlays(page);
+      await slowReadScrollToPercent(page, 38, speedMult, () => session.stopped);
+      session.scrolls += 1;
+      await sleep(dwellScrollMs());
+      if (smartAutoClick && !session.stopped) {
+        const res = await pickAndClickSameDomainLink(page, seed);
+        if (res.clicked) {
+          session.clicks += 1;
+          this.store.incrementStats({ clicks: 1 });
+          this.pushSessionLog(session, `Tab ${tabIndex + 1}: Smart Browse opened -> ${res.href}`);
+          await sleep(dwellScrollMs());
+          await slowReadScrollToPercent(page, 62, speedMult, () => session.stopped);
+          await sleep(dwellScrollMs());
+          await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        }
+      }
+    }
+  }
+
+  async executeWorkflowSteps({ steps, page, tabEntry, session, tabIndex, linkLabel, seed, geom, speedMult, humanTiming, smartAutoClick, randomizedWaits }) {
+    for (let sIdx = 0; sIdx < steps.length && !session.stopped; sIdx++) {
+      const st = steps[sIdx];
+      if (randomizedWaits && st.skippable && Math.random() < 0.15) {
+        this.pushSessionLog(session, `Tab ${tabIndex + 1}: skipped optional step "${st.label}"`);
+        continue;
+      }
+      const label = String(st.label || '');
+      const low = label.toLowerCase();
+      tabEntry.stepLabel = `${linkLabel}Step ${sIdx + 1}/${steps.length}: ${label}`;
+      tabEntry.currentUrl = page.url();
+      this.emitUpdate(this.getPublicSnapshot());
+
+      if (low.startsWith('randomized waits')) {
+        const m = low.match(/(\d+)\s*-\s*(\d+)/);
+        const lo = m ? Number(m[1]) : 4;
+        const hi = m ? Number(m[2]) : 12;
+        const sec = randRange(lo, hi) * speedMult;
+        await sleep(sec * 500);
+        if (humanTiming) {
+          await page.mouse.move(randRange(60, geom.viewportWidth - 60), randRange(120, geom.viewportHeight - 120)).catch(() => {});
+        }
+        await sleep(sec * 500);
+      } else if (low.startsWith('wait ')) {
+        const m = low.match(/(\d+)/);
+        const sec = (m ? Number(m[1]) : 4) * speedMult;
+        await sleep(sec * 1000);
+      } else if (low.startsWith('scroll')) {
+        const rMatch = low.match(/(\d+)\s*-\s*(\d+)/);
+        const sMatch = low.match(/(\d+)/);
+        const pct = low.includes('bottom') ? 95 : (rMatch ? Math.round(randRange(Number(rMatch[1]), Number(rMatch[2]))) : (sMatch ? Number(sMatch[1]) : 50));
+        await slowReadScrollToPercent(page, pct, speedMult, () => session.stopped);
+        session.scrolls += 1;
+        this.store.incrementStats({ scrolls: 1 });
+      } else if (low.includes('overlay') || low.includes('dismiss banners')) {
+        await dismissCommonOverlays(page);
+        await sleep(900);
+      } else if (low.includes('open post') || low.includes('internal link') || low.includes('smart auto-click') || low.includes('ad link click')) {
+        if (!smartAutoClick && low.includes('smart auto-click')) continue;
+        const res = await pickAndClickSameDomainLink(page, seed + sIdx);
+        if (res.clicked) {
+          session.clicks += 1;
+          this.store.incrementStats({ clicks: 1 });
+          this.pushSessionLog(session, `Tab ${tabIndex + 1}: clicked link -> ${res.href}`);
+        }
+      } else if (low.startsWith('go back')) {
+        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        await sleep(1200);
+      } else if (low.includes('landing activity')) {
+        await slowReadScrollToPercent(page, 35, speedMult, () => session.stopped);
+        await sleep(randRange(4000, 8000) * speedMult);
+        await slowReadScrollToPercent(page, 68, speedMult, () => session.stopped);
+        session.scrolls += 2;
+        this.store.incrementStats({ scrolls: 2 });
+      } else if (low.includes('pause scroll')) {
+        await sleep(randRange(2000, 4000) * speedMult);
+      } else {
+        await sleep(1800 * speedMult);
+      }
+    }
+  }
+
+  async addLiveTab(sessionId) {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.stopped || !s.browser) throw new Error('Session is not running');
+    const poolResult = buildMixedPoolCandidates(
+      this.store.state.proxies,
+      s.spec.routing || { mode: 'DIRECT' },
+      s.urls[0],
+      this.store,
+    );
+    if (poolResult.mode === 'PROXY' && poolResult.allExhausted) {
+      throw new Error(poolResult.reason || 'All proxies resting / in 24h cooldown.');
+    }
+    const idx = s.tabs.length;
+    const proxyCandidate = poolResult.mode === 'PROXY' ? poolResult.ordered[idx % poolResult.ordered.length] : null;
+    this.pushSessionLog(s, `+ Add Tab requested (Tab ${idx + 1})`);
+    this.executeTabLifecycle({
+      session: s,
+      tabIndex: idx,
+      targetUrl: s.urls[idx % s.urls.length],
+      linkEntries: s.linkEntries,
+      proxyCandidate,
+      usedPresetIds: s.usedPresetIds,
+    }).catch(() => {});
+    return { ok: true };
+  }
+
+  async refreshAllTabs(sessionId) {
+    const s = this.sessions.get(sessionId);
+    if (!s) return { ok: false, count: 0 };
+    let count = 0;
+    for (const item of s.liveTabs.values()) {
+      await item.page.reload({ waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+      count += 1;
+    }
+    this.pushSessionLog(s, `Refresh All triggered on ${count} live tab(s)`);
+    return { ok: true, count };
+  }
+
+  async rotateAllTabs(sessionId) {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.stopped || !s.browser) return { ok: false };
+    const prevCount = Math.max(1, s.liveTabs.size);
+    this.pushSessionLog(s, `Rotate All: wiping ${prevCount} live tab(s) and launching fresh isolated profiles...`);
+    for (const [tid, item] of Array.from(s.liveTabs.entries())) {
+      s.liveTabs.delete(tid);
+      s.contexts.delete(item.context);
+      await item.context.close().catch(() => {});
+      item.tabEntry.status = 'Rotated (Wiped)';
+    }
+    this.emitUpdate(this.getPublicSnapshot());
+    await sleep(1200);
+    for (let i = 0; i < prevCount && !s.stopped; i++) {
+      await this.addLiveTab(sessionId).catch(() => {});
+      await sleep(700);
+    }
+    return { ok: true };
+  }
+
+  async tabAction(sessionId, tabId, action) {
+    const s = this.sessions.get(sessionId);
+    if (!s) return { ok: false, error: 'Session not found' };
+    const item = s.liveTabs.get(tabId);
+    if (!item) return { ok: false, error: 'Tab already closed / wiped' };
+
+    if (action === 'front') {
+      await item.page.bringToFront().catch(() => {});
+      return { ok: true };
+    }
+    if (action === 'reload') {
+      await item.page.reload({ waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+      item.tabEntry.currentUrl = item.page.url();
+      this.emitUpdate(this.getPublicSnapshot());
+      return { ok: true };
+    }
+    if (action === 'back') {
+      await item.page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+      item.tabEntry.currentUrl = item.page.url();
+      this.emitUpdate(this.getPublicSnapshot());
+      return { ok: true };
+    }
+    if (action === 'close') {
+      s.liveTabs.delete(tabId);
+      s.contexts.delete(item.context);
+      await item.context.close().catch(() => {});
+      item.tabEntry.status = 'Closed & Wiped';
+      this.emitUpdate(this.getPublicSnapshot());
+      return { ok: true };
+    }
+    if (action === 'inspect') {
+      const diag = await item.page.evaluate(() => ({
+        url: location.href,
+        userAgent: navigator.userAgent,
+        platform: navigator.platform,
+        webdriver: navigator.webdriver,
+        deviceMemory: navigator.deviceMemory,
+        hardwareConcurrency: navigator.hardwareConcurrency,
+        languages: navigator.languages,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      })).catch((e) => ({ error: e.message }));
+      this.pushSessionLog(s, `Env Check [${item.tabEntry.title}]: ${JSON.stringify(diag)}`);
+      return { ok: true, diag };
+    }
+    return { ok: false, error: 'Unknown action' };
+  }
+
   async stopSession(sessionId) {
     const s = this.sessions.get(sessionId);
     if (!s) return false;
     s.stopped = true;
     s.status = 'STOPPED';
     s.statusMessage = 'Stopped manually (profile wiped)';
+    s.liveTabs.clear();
     for (const ctx of Array.from(s.contexts)) {
       await ctx.close().catch(() => {});
     }
