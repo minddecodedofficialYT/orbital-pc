@@ -4,7 +4,7 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, Notification, clipboard } = require('electron');
-const { OrbitalStore } = require('./storage');
+const { OrbitalStore, parseFlexibleProxyInput } = require('./storage');
 const { WORKFLOW_PRESETS, DEVICE_PRESETS } = require('../shared/presets');
 const { detectAvailableBrowser, installPlaywrightChromium } = require('./browserFinder');
 const { testProxyProfile, fetchServerFreeProxies } = require('./proxyEngine');
@@ -225,10 +225,113 @@ app.whenReady().then(() => {
     return p;
   });
 
-  ipcMain.handle('orbital:bulkImport', (_, { rawText, destination }) => {
+  ipcMain.handle('orbital:smartTestAndAddProxy', async (_, payload = {}) => {
+    const rawProto = String(payload.protocol || 'AUTO').toUpperCase();
+    let parsed = null;
+    if (payload.rawInput && String(payload.rawInput).trim()) {
+      parsed = parseFlexibleProxyInput(payload.rawInput, rawProto);
+      if (!parsed && (!payload.host || !payload.port)) {
+        return {
+          ok: false,
+          error: 'Proxy format samajh nahi aaya. Sahi examples: 1.2.3.4:8080, ip:port:user:pass, user:pass@ip:port, socks5://...',
+        };
+      }
+    }
+    const host = String((parsed && parsed.host) || payload.host || '').trim();
+    const port = Number((parsed && parsed.port) || payload.port || 0);
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, error: 'Valid Proxy Host aur Port (1-65535) zaroori hai.' };
+    }
+    const username = String((parsed && parsed.username !== undefined ? parsed.username : payload.username) || '').trim();
+    const password = String((parsed && parsed.password !== undefined ? parsed.password : payload.password) || '');
+    const explicitProto = parsed && parsed.explicitProtocol ? parsed.protocol : rawProto;
+    const isAuto = explicitProto === 'AUTO' || Boolean(parsed && parsed.autoDetectProtocol);
+
+    const candidate = {
+      profileName: String(payload.profileName || '').trim() || `${host}:${port}`,
+      section: payload.section || 'MY_ROTATING',
+      folderName: String(payload.folderName || 'Other IP').trim() || 'Other IP',
+      protocol: isAuto ? 'AUTO' : explicitProto,
+      autoDetectProtocol: isAuto,
+      host,
+      port,
+      username,
+      password,
+      country: String(payload.country || '').trim().toUpperCase(),
+    };
+
+    if (payload.skipTest) {
+      const saved = store.addOrUpdateProxy({
+        ...candidate,
+        protocol: isAuto ? 'HTTP' : candidate.protocol,
+        lastTestStatus: 'UNTESTED',
+      });
+      broadcastState();
+      return { ok: true, proxy: saved, testResult: null };
+    }
+
+    const res = await testProxyProfile(candidate);
+    if (res.status === 'REACHABLE') {
+      const saved = store.addOrUpdateProxy({
+        ...candidate,
+        protocol: res.detectedProtocol || (isAuto ? 'HTTP' : candidate.protocol),
+        autoDetectProtocol: false,
+        country: candidate.country || res.country || '',
+        city: res.city || '',
+        lastExitIp: res.exitIp || '',
+        lastLatencyMs: res.latencyMs,
+        lastTestStatus: 'REACHABLE',
+        lastTestedAtMs: Date.now(),
+      });
+      broadcastState();
+      return { ok: true, proxy: saved, testResult: res };
+    }
+
+    if (runner) {
+      runner.recordErrorLog(`SmartAddProxy (${candidate.profileName})`, `${res.status}: ${res.friendlyError || res.message}`);
+    }
+    return {
+      ok: false,
+      error: res.friendlyError || `${res.status}: ${res.message}`,
+      testResult: res,
+      candidate,
+    };
+  });
+
+  ipcMain.handle('orbital:bulkImport', async (_, { rawText, destination, testAfterAdd = true }) => {
     const res = store.bulkImportProxies(rawText, destination);
     broadcastState();
-    return res;
+    let reachableCount = 0;
+    let failedCount = 0;
+    if (testAfterAdd && Array.isArray(res.addedIds) && res.addedIds.length) {
+      const addedSet = new Set(res.addedIds);
+      const targets = store.state.proxies.filter((p) => addedSet.has(p.id));
+      const chunkSize = 4;
+      for (let i = 0; i < targets.length; i += chunkSize) {
+        const batch = targets.slice(i, i + chunkSize);
+        await Promise.all(batch.map(async (proxy) => {
+          const tRes = await testProxyProfile(proxy);
+          if (tRes.status === 'REACHABLE') reachableCount += 1;
+          else {
+            failedCount += 1;
+            if (runner) runner.recordErrorLog(`BulkProxyTest (${proxy.profileName})`, `${tRes.status}: ${tRes.friendlyError || tRes.message}`);
+          }
+          store.addOrUpdateProxy({
+            ...proxy,
+            protocol: tRes.detectedProtocol || proxy.protocol,
+            autoDetectProtocol: false,
+            country: proxy.country || tRes.country || '',
+            city: proxy.city || tRes.city || '',
+            lastTestStatus: tRes.status,
+            lastLatencyMs: tRes.latencyMs,
+            lastExitIp: tRes.exitIp || proxy.lastExitIp,
+            lastTestedAtMs: Date.now(),
+          });
+        }));
+        broadcastState();
+      }
+    }
+    return { ...res, reachableCount, failedCount };
   });
 
   ipcMain.handle('orbital:pickProxyTxtFile', async () => {
@@ -274,6 +377,9 @@ app.whenReady().then(() => {
     store.addOrUpdateProxy({
       ...proxy,
       protocol: result.detectedProtocol || proxy.protocol,
+      autoDetectProtocol: false,
+      country: proxy.country || result.country || '',
+      city: proxy.city || result.city || '',
       lastTestStatus: result.status,
       lastLatencyMs: result.latencyMs,
       lastExitIp: result.exitIp || proxy.lastExitIp,
@@ -358,6 +464,9 @@ app.whenReady().then(() => {
         store.addOrUpdateProxy({
           ...proxy,
           protocol: result.detectedProtocol || proxy.protocol,
+          autoDetectProtocol: false,
+          country: proxy.country || result.country || '',
+          city: result.city || '',
           lastTestStatus: result.status,
           lastLatencyMs: result.latencyMs,
           lastExitIp: result.exitIp || proxy.lastExitIp,

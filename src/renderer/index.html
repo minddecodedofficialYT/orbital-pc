@@ -951,8 +951,12 @@
   <!-- MODAL: ADD PROXY -->
   <div id="modal-add-proxy" class="modal hidden">
     <div class="modal-card">
-      <h3>Add Proxy</h3>
-      <label>Profile Name <input id="px-name" type="text" placeholder="e.g. Evomi US Rotating" /></label>
+      <h3>Add Proxy (Smart Auto-Detect)</h3>
+      <label>Quick Paste Any Proxy Format (Optional)
+        <input id="px-quick-paste" type="text" placeholder="ip:port · ip:port:user:pass · user:pass@ip:port · socks5://..." />
+      </label>
+      <div class="muted" style="font-size:11.5px;margin-top:-4px;">Paste directly — Host, Port, Auth &amp; Protocol (HTTP / HTTPS / SOCKS5) + Country auto-detect ho jayenge.</div>
+      <label>Profile Name (Optional) <input id="px-name" type="text" placeholder="Auto or e.g. StormProxies US" /></label>
       <div class="form-row">
         <label>Section
           <select id="px-section">
@@ -964,6 +968,7 @@
         </label>
         <label>Protocol
           <select id="px-protocol">
+            <option value="AUTO" selected>Auto Detect (Recommended)</option>
             <option value="HTTP">HTTP</option>
             <option value="HTTPS">HTTPS</option>
             <option value="SOCKS5">SOCKS5</option>
@@ -971,19 +976,21 @@
         </label>
       </div>
       <div class="form-row">
-        <label>Host / IP <input id="px-host" type="text" placeholder="rp.proxy.com" /></label>
-        <label>Port <input id="px-port" type="number" placeholder="8080" /></label>
+        <label>Host / IP <input id="px-host" type="text" placeholder="192.151.150.90" /></label>
+        <label>Port <input id="px-port" type="number" placeholder="17051" /></label>
       </div>
       <div class="form-row">
         <label>Username (optional) <input id="px-user" type="text" placeholder="user_session-{session}" /></label>
         <label>Password (optional) <input id="px-pass" type="text" /></label>
       </div>
       <div class="form-row">
-        <label>Country (optional) <input id="px-country" type="text" placeholder="US" maxlength="2" /></label>
+        <label>Country (optional · auto-detect on test) <input id="px-country" type="text" placeholder="Auto or US" maxlength="2" /></label>
         <label>Other IP Folder <input id="px-folder" type="text" value="Other IP" /></label>
       </div>
+      <div id="px-test-status-box" class="banner-info hidden small-mt"></div>
       <div class="row-gap small-mt">
-        <button id="btn-save-proxy" class="btn-gradient">Save Proxy</button>
+        <button id="btn-save-proxy" class="btn-gradient">Test &amp; Add Proxy</button>
+        <button id="btn-force-save-proxy" class="btn-soft hidden">Save Anyway</button>
         <button class="btn-soft" data-close-modal="modal-add-proxy">Cancel</button>
       </div>
     </div>
@@ -1002,8 +1009,9 @@
             <option value="OTHER_IP">Other IP</option>
           </select>
         </label>
-        <label>Default Protocol
+        <label>Protocol
           <select id="bulk-proto">
+            <option value="AUTO" selected>Auto Detect (HTTP / HTTPS / SOCKS5)</option>
             <option value="HTTP">HTTP</option>
             <option value="HTTPS">HTTPS</option>
             <option value="SOCKS5">SOCKS5</option>
@@ -1011,9 +1019,10 @@
         </label>
       </div>
       <label>Other IP Folder Name <input id="bulk-folder" type="text" value="Other IP" /></label>
-      <label>Proxy List (host:port, host:port:user:pass, socks5://user:pass@host:port)
-        <textarea id="bulk-text" rows="6" placeholder="198.51.100.10:8080:user:pass&#10;socks5://user:pass@203.0.113.20:1080"></textarea>
+      <label>Proxy List (any format: ip:port, ip:port:user:pass, user:pass@ip:port, http/socks5://...)
+        <textarea id="bulk-text" rows="6" placeholder="198.51.100.10:8080:user:pass&#10;192.151.150.90:17051&#10;socks5://user:pass@203.0.113.20:1080"></textarea>
       </label>
+      <label class="tick-chip small-mt"><input id="bulk-test-after-add" type="checkbox" checked /> Auto-test &amp; detect Protocol + Country after import</label>
       <div class="row-gap small-mt">
         <button id="btn-pick-txt" class="btn-soft">Load .txt File</button>
         <button id="btn-run-bulk-import" class="btn-gradient">Import All</button>

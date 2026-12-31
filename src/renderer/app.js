@@ -1970,31 +1970,126 @@
     };
   });
   $('btn-clear-single-proxy').onclick = () => { selectedSingleProxyId = null; renderAll(); };
-  $('btn-open-add-proxy').onclick = () => openModal('modal-add-proxy');
-  $('btn-auto-open-add-proxy').onclick = () => openModal('modal-add-proxy');
-  $('btn-sch-open-add-proxy').onclick = () => openModal('modal-add-proxy');
+  function resetAddProxyModal() {
+    $('px-quick-paste').value = '';
+    $('px-name').value = '';
+    $('px-protocol').value = 'AUTO';
+    $('px-host').value = '';
+    $('px-port').value = '';
+    $('px-user').value = '';
+    $('px-pass').value = '';
+    $('px-country').value = '';
+    $('px-test-status-box').classList.add('hidden');
+    $('px-test-status-box').textContent = '';
+    $('btn-force-save-proxy').classList.add('hidden');
+  }
+
+  function openAddProxyModal() {
+    resetAddProxyModal();
+    openModal('modal-add-proxy');
+  }
+
+  $('btn-open-add-proxy').onclick = openAddProxyModal;
+  $('btn-auto-open-add-proxy').onclick = openAddProxyModal;
+  $('btn-sch-open-add-proxy').onclick = openAddProxyModal;
   $('btn-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
   $('btn-auto-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
   $('btn-sch-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
 
-  $('btn-save-proxy').onclick = async () => {
-    const host = $('px-host').value.trim();
-    const port = Number($('px-port').value);
-    if (!host || !port) return showToast('Enter valid proxy host and port');
-    await api.addProxy({
-      profileName: $('px-name').value.trim() || `${host}:${port}`,
-      section: $('px-section').value,
-      protocol: $('px-protocol').value,
-      host,
-      port,
-      username: $('px-user').value.trim(),
-      password: $('px-pass').value,
-      country: $('px-country').value.trim().toUpperCase(),
-      folderName: $('px-folder').value.trim() || 'Other IP',
-    });
-    closeModal('modal-add-proxy');
-    showToast('Proxy added');
+  function parseClientQuickProxy(raw) {
+    const line = String(raw || '').trim();
+    if (!line) return null;
+    let working = line;
+    let explicitProto = null;
+    const m = working.match(/^(https?|socks5h?|socks4):\/\/(.+)$/i);
+    if (m) {
+      const p = m[1].toUpperCase();
+      explicitProto = (p === 'SOCKS5H' || p === 'SOCKS4') ? 'SOCKS5' : p;
+      working = m[2].trim().split('/')[0];
+    }
+    let host = '';
+    let port = '';
+    let user = '';
+    let pass = '';
+    if (working.includes('@')) {
+      const idx = working.lastIndexOf('@');
+      const cred = working.slice(0, idx);
+      const addr = working.slice(idx + 1);
+      const pIdx = addr.lastIndexOf(':');
+      if (pIdx > 0) {
+        host = addr.slice(0, pIdx);
+        port = addr.slice(pIdx + 1);
+        const cIdx = cred.indexOf(':');
+        if (cIdx >= 0) { user = cred.slice(0, cIdx); pass = cred.slice(cIdx + 1); }
+        else { user = cred; }
+      }
+    } else {
+      const parts = working.split(':');
+      if (parts.length === 2) { host = parts[0]; port = parts[1]; }
+      else if (parts.length >= 4) { host = parts[0]; port = parts[1]; user = parts[2]; pass = parts.slice(3).join(':'); }
+    }
+    const pNum = Number(port);
+    if (!host || !Number.isInteger(pNum) || pNum < 1 || pNum > 65535) return null;
+    return { host: host.trim(), port: pNum, username: user.trim(), password: pass, explicitProto };
+  }
+
+  $('px-quick-paste').oninput = () => {
+    const parsed = parseClientQuickProxy($('px-quick-paste').value);
+    if (!parsed) return;
+    $('px-host').value = parsed.host;
+    $('px-port').value = String(parsed.port);
+    $('px-user').value = parsed.username;
+    $('px-pass').value = parsed.password;
+    if (parsed.explicitProto) $('px-protocol').value = parsed.explicitProto;
+    if (!$('px-name').value.trim()) $('px-name').value = `${parsed.host}:${parsed.port}`;
   };
+
+  async function submitSmartAddProxy(skipTest) {
+    const btn = $('btn-save-proxy');
+    const forceBtn = $('btn-force-save-proxy');
+    const box = $('px-test-status-box');
+    btn.disabled = true;
+    forceBtn.disabled = true;
+    btn.textContent = skipTest ? 'Saving...' : 'Testing Protocol & Country...';
+    box.classList.remove('hidden');
+    box.textContent = skipTest ? 'Saving proxy...' : 'Checking proxy tunnel (HTTP / HTTPS / SOCKS5) & detecting Country...';
+    try {
+      const res = await api.smartTestAndAddProxy({
+        rawInput: $('px-quick-paste').value.trim(),
+        profileName: $('px-name').value.trim(),
+        section: $('px-section').value,
+        protocol: $('px-protocol').value,
+        host: $('px-host').value.trim(),
+        port: Number($('px-port').value),
+        username: $('px-user').value.trim(),
+        password: $('px-pass').value,
+        country: $('px-country').value.trim().toUpperCase(),
+        folderName: $('px-folder').value.trim() || 'Other IP',
+        skipTest,
+      });
+      if (res && res.ok) {
+        const p = res.proxy || {};
+        closeModal('modal-add-proxy');
+        showToast(skipTest
+          ? `Saved ${p.profileName} (${p.protocol})`
+          : `Added & Working: ${p.country || 'IP'} · ${p.protocol} · ${p.lastExitIp || ''}`);
+      } else {
+        box.textContent = `❌ Proxy test fail: ${(res && res.error) || 'Connection failed'}. Aap details check karke dubara try karein ya "Save Anyway" dabayein.`;
+        forceBtn.classList.remove('hidden');
+      }
+    } catch (e) {
+      box.textContent = `❌ Error: ${e && e.message ? e.message : e}`;
+      forceBtn.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      forceBtn.disabled = false;
+      btn.textContent = 'Test & Add Proxy';
+    }
+  }
+
+  $('btn-save-proxy').onclick = () => submitSmartAddProxy(false);
+  $('btn-force-save-proxy').onclick = () => submitSmartAddProxy(true);
+
   $('btn-pick-txt').onclick = async () => {
     const res = await api.pickProxyTxtFile();
     if (!res.canceled && res.content) $('bulk-text').value = res.content;
@@ -2002,16 +2097,30 @@
   $('btn-run-bulk-import').onclick = async () => {
     const raw = $('bulk-text').value;
     if (!raw.trim()) return showToast('Paste proxies or load a .txt file first');
-    const res = await api.bulkImport({
-      rawText: raw,
-      destination: {
-        section: $('bulk-dest').value,
-        protocol: $('bulk-proto').value,
-        folderName: $('bulk-folder').value.trim() || 'Other IP',
-      },
-    });
-    closeModal('modal-bulk-proxy');
-    showToast(`Imported ${res.addedCount} proxies (${res.skippedDuplicates} duplicates skipped)`);
+    const btn = $('btn-run-bulk-import');
+    const autoTest = $('bulk-test-after-add').checked;
+    btn.disabled = true;
+    btn.textContent = autoTest ? 'Importing & Auto-Detecting...' : 'Importing...';
+    try {
+      const res = await api.bulkImport({
+        rawText: raw,
+        testAfterAdd: autoTest,
+        destination: {
+          section: $('bulk-dest').value,
+          protocol: $('bulk-proto').value,
+          folderName: $('bulk-folder').value.trim() || 'Other IP',
+        },
+      });
+      closeModal('modal-bulk-proxy');
+      showToast(autoTest
+        ? `Imported ${res.addedCount}: ${res.reachableCount || 0} working, ${res.failedCount || 0} failed (Proto & Country auto-detected)`
+        : `Imported ${res.addedCount} proxies (${res.skippedDuplicates} duplicates skipped)`);
+    } catch (e) {
+      showToast(`Import error: ${e && e.message ? e.message : e}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Import All';
+    }
   };
   $('btn-test-section-proxies').onclick = async () => {
     const list = getFilteredProxiesForView().slice(0, 40).map((p) => p.id);

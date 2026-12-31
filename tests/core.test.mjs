@@ -24,6 +24,7 @@ const {
   normalizeLinkEntries,
   parseBulkLinksText,
   parseBulkProxyLines,
+  parseFlexibleProxyInput,
   defaultOrganicConfig,
 } = require('../src/main/storage');
 const { buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl } = require('../src/main/proxyEngine');
@@ -575,4 +576,34 @@ test('proxyEngine parses JSON/text IPs, picks fallback protocols, and sends TLS 
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('parseFlexibleProxyInput supports ip:port, user:pass@ip:port, ip:port:user:pass, scheme:// and AUTO protocol', () => {
+  const a = parseFlexibleProxyInput('192.151.150.90:17051', 'AUTO');
+  assert.equal(a.host, '192.151.150.90');
+  assert.equal(a.port, 17051);
+  assert.equal(a.username, '');
+  assert.equal(a.autoDetectProtocol, true);
+
+  const b = parseFlexibleProxyInput('socks5://alice:p%40ss:w@9.8.7.6:1080', 'AUTO');
+  assert.equal(b.protocol, 'SOCKS5');
+  assert.equal(b.explicitProtocol, true);
+  assert.equal(b.autoDetectProtocol, false);
+  assert.equal(b.host, '9.8.7.6');
+  assert.equal(b.port, 1080);
+  assert.equal(b.username, 'alice');
+  assert.equal(b.password, 'p@ss:w');
+
+  const c = parseFlexibleProxyInput('rp.evomi.com:1000:usr:pa:ss', 'AUTO');
+  assert.equal(c.host, 'rp.evomi.com');
+  assert.equal(c.port, 1000);
+  assert.equal(c.username, 'usr');
+  assert.equal(c.password, 'pa:ss');
+  assert.equal(c.autoDetectProtocol, true);
+
+  const bulk = parseBulkProxyLines('1.2.3.4:8080\nhttps://u:p@5.6.7.8:443', { section: 'MY_ROTATING', protocol: 'AUTO' });
+  assert.equal(bulk.valid.length, 2);
+  assert.equal(bulk.valid[0].autoDetectProtocol, true);
+  assert.equal(bulk.valid[1].protocol, 'HTTPS');
+  assert.equal(bulk.valid[1].autoDetectProtocol, false);
 });

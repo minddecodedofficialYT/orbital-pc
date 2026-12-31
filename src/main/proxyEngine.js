@@ -304,11 +304,31 @@ async function testWithProtocol(proxy, proto, creds, started) {
       if (res.status >= 200 && res.status < 300) {
         const exitIp = parseExitIpFromResponse(res.body);
         if (exitIp) {
+          let detectedCountry = String(proxy.country || '').trim().toUpperCase();
+          let detectedCity = String(proxy.city || '').trim();
+          // Best-effort quick Country + City lookup via the verified proxy tunnel
+          for (const geoUrl of ['https://ipwho.is/', 'https://ipapi.co/json/']) {
+            try {
+              const gRes = await httpsGetViaProxy(probeProxy, geoUrl, creds, 8000);
+              if (gRes.status >= 200 && gRes.status < 300) {
+                const gj = JSON.parse(gRes.body);
+                const cc = String((gj && (gj.country_code || gj.countryCode)) || '').trim().toUpperCase();
+                if (cc && cc.length === 2 && gj.success !== false && !gj.error) {
+                  detectedCountry = cc;
+                  if (gj.city) detectedCity = String(gj.city).trim();
+                  break;
+                }
+              }
+            } catch {}
+          }
           return {
             status: 'REACHABLE',
             latencyMs,
             exitIp,
-            message: `Tunnel OK (${exitIp} · ${latencyMs}ms)`,
+            country: detectedCountry,
+            city: detectedCity,
+            detectedProtocol: proto,
+            message: `Tunnel OK (${exitIp}${detectedCountry ? ` · ${detectedCountry}` : ''} · ${proto} · ${latencyMs}ms)`,
           };
         }
       }
@@ -325,36 +345,79 @@ async function testWithProtocol(proxy, proto, creds, started) {
   throw lastErr || new Error('Unable to resolve exit IP');
 }
 
+function buildFriendlyProxyError(status, rawMessage) {
+  const msg = String(rawMessage || '');
+  if (status === 'AUTH_FAILED') {
+    return 'Username ya Password galat hai (HTTP 407 / Auth Failed). Credentials check karo.';
+  }
+  if (status === 'CONNECTION_REFUSED') {
+    return 'Proxy server/port band hai ya reachable nahi (Connection Refused). Host aur Port check karo.';
+  }
+  if (status === 'TIMEOUT') {
+    return 'Proxy timeout — jawab nahi mila. Agar IP-whitelisted (StormProxies) hai toh apni PC ki IP whitelist check karo.';
+  }
+  if (msg.includes('CONNECT failed')) {
+    return `Proxy ne tunnel reject kiya (${msg}).`;
+  }
+  return `Proxy connect nahi ho paayi (${msg || status}).`;
+}
+
 async function testProxyProfile(proxy, sessionSalt = '') {
   const started = Date.now();
   const creds = buildEffectiveProxyCredentials(proxy, sessionSalt || `t_${Date.now().toString(36)}`);
-  const primaryProto = String(proxy.protocol || 'HTTP').toUpperCase();
-  let primaryResult;
-  try {
-    primaryResult = await testWithProtocol(proxy, primaryProto, creds, started);
-    return primaryResult;
-  } catch (err) {
-    const cls = classifyProxyError(err);
-    primaryResult = { status: cls.status, latencyMs: null, exitIp: '', message: cls.message };
-    if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED') {
-      return primaryResult;
+  const rawProto = String(proxy.protocol || 'AUTO').toUpperCase();
+  const isAuto = rawProto === 'AUTO' || Boolean(proxy.autoDetectProtocol);
+  const protoOrder = isAuto ? ['HTTP', 'HTTPS', 'SOCKS5'] : [rawProto, ...getFallbackProtocols(rawProto)];
+
+  let primaryResult = null;
+  for (let i = 0; i < protoOrder.length; i += 1) {
+    const tryProto = protoOrder[i];
+    try {
+      const hit = await testWithProtocol(proxy, tryProto, creds, started);
+      if (hit && hit.status === 'REACHABLE') {
+        const autoTagged = (tryProto !== rawProto || isAuto) ? ` [Auto: ${tryProto}]` : '';
+        return {
+          ...hit,
+          detectedProtocol: tryProto,
+          message: hit.message.includes(tryProto) ? hit.message : `${hit.message}${autoTagged}`,
+        };
+      }
+    } catch (err) {
+      const cls = classifyProxyError(err);
+      if (!primaryResult) {
+        primaryResult = {
+          status: cls.status,
+          latencyMs: null,
+          exitIp: '',
+          country: '',
+          city: '',
+          message: cls.message,
+          friendlyError: buildFriendlyProxyError(cls.status, cls.message),
+        };
+      }
+      if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED') {
+        return {
+          status: cls.status,
+          latencyMs: null,
+          exitIp: '',
+          country: '',
+          city: '',
+          message: cls.message,
+          friendlyError: buildFriendlyProxyError(cls.status, cls.message),
+        };
+      }
     }
   }
 
-  for (const fbProto of getFallbackProtocols(primaryProto)) {
-    try {
-      const fb = await testWithProtocol(proxy, fbProto, creds, started);
-      if (fb && fb.status === 'REACHABLE') {
-        return {
-          ...fb,
-          detectedProtocol: fbProto,
-          message: `${fb.message} (auto ${fbProto})`,
-        };
-      }
-    } catch {}
-  }
-
-  return primaryResult;
+  return primaryResult || {
+    status: 'PROTOCOL_ERROR',
+    latencyMs: null,
+    exitIp: '',
+    country: '',
+    city: '',
+    message: 'Protocol probe failed',
+    friendlyError: buildFriendlyProxyError('PROTOCOL_ERROR', 'HTTP/HTTPS/SOCKS5 sab fail ho gaye'),
+  };
 }
 
 async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {

@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('orbitalApi', {
   stopSession: (sessionId) => ipcRenderer.invoke('orbital:stopSession', sessionId),
   deleteSession: (sessionId) => ipcRenderer.invoke('orbital:deleteSession', sessionId),
   addProxy: (input) => ipcRenderer.invoke('orbital:addProxy', input),
+  smartTestAndAddProxy: (payload) => ipcRenderer.invoke('orbital:smartTestAndAddProxy', payload),
   bulkImport: (payload) => ipcRenderer.invoke('orbital:bulkImport', payload),
   pickProxyTxtFile: () => ipcRenderer.invoke('orbital:pickProxyTxtFile'),
   pickTextFile: (opts) => ipcRenderer.invoke('orbital:pickTextFile', opts),

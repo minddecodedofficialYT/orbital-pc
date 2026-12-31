@@ -250,7 +250,10 @@ class OrbitalStore {
       profileName: String(input.profileName || `${input.host}:${input.port}`).trim(),
       section: input.section || 'MY_FIXED', // MY_ROTATING | MY_FIXED | FREE | OTHER_IP
       folderName: input.folderName || 'Other IP',
-      protocol: String(input.protocol || 'HTTP').toUpperCase(),
+      protocol: String(input.protocol || 'HTTP').toUpperCase() === 'AUTO'
+        ? 'HTTP'
+        : String(input.protocol || 'HTTP').toUpperCase(),
+      autoDetectProtocol: Boolean(input.autoDetectProtocol || String(input.protocol || '').toUpperCase() === 'AUTO'),
       host: String(input.host || '').trim(),
       port: Number(input.port) || 8080,
       username: String(input.username || '').trim(),
@@ -295,7 +298,12 @@ class OrbitalStore {
         added.push(this.addOrUpdateProxy(item));
       }
     }
-    return { addedCount: added.length, skippedDuplicates: parsed.valid.length - added.length, invalidLines: parsed.invalid };
+    return {
+      addedCount: added.length,
+      addedIds: added.map((x) => x.id),
+      skippedDuplicates: parsed.valid.length - added.length,
+      invalidLines: parsed.invalid,
+    };
   }
 
   deleteProxy(proxyId) {
@@ -510,69 +518,158 @@ class OrbitalStore {
   }
 }
 
+function parseFlexibleProxyInput(rawLine, defaultProtocol = 'AUTO') {
+  const line = String(rawLine || '').trim();
+  if (!line || line.startsWith('#') || line.startsWith('//')) return null;
+  const defUpper = String(defaultProtocol || 'AUTO').toUpperCase();
+  let explicitProtocol = false;
+  let protocol = defUpper === 'AUTO' ? 'HTTP' : (['HTTP', 'HTTPS', 'SOCKS5'].includes(defUpper) ? defUpper : 'HTTP');
+  let host = '';
+  let port = 0;
+  let username = '';
+  let password = '';
+
+  try {
+    let working = line;
+    const schemeMatch = working.match(/^(https?|socks5h?|socks4):\/\/(.+)$/i);
+    if (schemeMatch) {
+      explicitProtocol = true;
+      const rawProto = schemeMatch[1].toUpperCase();
+      protocol = (rawProto === 'SOCKS5H' || rawProto === 'SOCKS4') ? 'SOCKS5' : rawProto;
+      working = schemeMatch[2].trim().replace(/\/+$/, '');
+      const slashIdx = working.indexOf('/');
+      if (slashIdx >= 0) working = working.slice(0, slashIdx);
+    }
+
+    // Tab / semicolon / comma / whitespace delimited formats (only when not '@' auth URI and colons aren't password)
+    if (working.includes('\t') && !working.includes('@')) {
+      const p = working.split('\t').map((x) => x.trim()).filter(Boolean);
+      if ((p.length === 2 || p.length >= 4) && !p[0].includes(':') && Number.isInteger(Number(p[1]))) {
+        host = p[0];
+        port = Number(p[1]);
+        if (p.length >= 4) { username = p[2]; password = p.slice(3).join(':'); }
+      }
+    } else if (!working.includes(':') && /\s+/.test(working)) {
+      const p = working.split(/\s+/).filter(Boolean);
+      if ((p.length === 2 || p.length >= 4) && Number.isInteger(Number(p[1]))) {
+        host = p[0];
+        port = Number(p[1]);
+        if (p.length >= 4) { username = p[2]; password = p.slice(3).join(':'); }
+      }
+    }
+
+    if (!host) {
+      if (working.includes('@')) {
+        const lastAt = working.lastIndexOf('@');
+        const credPart = working.slice(0, lastAt);
+        const addrPart = working.slice(lastAt + 1).trim();
+        const pIdx = addrPart.lastIndexOf(':');
+        if (pIdx > 0) {
+          const maybeHost = addrPart.slice(0, pIdx).trim();
+          const maybePort = Number(addrPart.slice(pIdx + 1).trim());
+          // Guard against host:port:user:p@ss format
+          const colon1 = credPart.indexOf(':');
+          const colon2 = colon1 > 0 ? credPart.indexOf(':', colon1 + 1) : -1;
+          const looksLikeHostPortFirst = colon1 > 0 && colon2 > colon1 && Number.isInteger(Number(credPart.slice(colon1 + 1, colon2)));
+          if (!looksLikeHostPortFirst && Number.isInteger(maybePort)) {
+            host = maybeHost;
+            port = maybePort;
+            const cIdx = credPart.indexOf(':');
+            if (cIdx >= 0) {
+              username = decodeURIComponentSafe(credPart.slice(0, cIdx).trim());
+              password = decodeURIComponentSafe(credPart.slice(cIdx + 1));
+            } else {
+              username = decodeURIComponentSafe(credPart.trim());
+            }
+          }
+        }
+      }
+    }
+
+    if (!host) {
+      const semiParts = (!working.includes(':') && working.includes(';')) ? working.split(';') : null;
+      const commaParts = (!working.includes(':') && !semiParts && working.includes(',')) ? working.split(',') : null;
+      const spaceParts = (!working.includes(':') && !semiParts && !commaParts && /\s+/.test(working)) ? working.split(/\s+/) : null;
+      const delim = semiParts || commaParts || spaceParts;
+      if (delim && (delim.length === 2 || delim.length >= 4) && Number.isInteger(Number(delim[1].trim()))) {
+        host = delim[0].trim();
+        port = Number(delim[1].trim());
+        if (delim.length >= 4) {
+          username = delim[2].trim();
+          password = delim.slice(3).join(':');
+        }
+      } else {
+        const firstC = working.indexOf(':');
+        if (firstC > 0) {
+          const h = working.slice(0, firstC).trim();
+          const afterHost = working.slice(firstC + 1);
+          const secondC = afterHost.indexOf(':');
+          if (secondC < 0) {
+            host = h;
+            port = Number(afterHost.trim());
+          } else {
+            host = h;
+            port = Number(afterHost.slice(0, secondC).trim());
+            const afterPort = afterHost.slice(secondC + 1);
+            const thirdC = afterPort.indexOf(':');
+            if (thirdC >= 0) {
+              username = afterPort.slice(0, thirdC).trim();
+              password = afterPort.slice(thirdC + 1);
+            }
+          }
+        }
+      }
+    }
+
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || /\s/.test(host)) {
+      return null;
+    }
+
+    return {
+      protocol: ['HTTP', 'HTTPS', 'SOCKS5'].includes(protocol) ? protocol : 'HTTP',
+      explicitProtocol,
+      autoDetectProtocol: defUpper === 'AUTO' && !explicitProtocol,
+      host: host.trim(),
+      port,
+      username: username.trim(),
+      password,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function decodeURIComponentSafe(s) {
+  try { return decodeURIComponent(s); } catch { return s; }
+}
+
 function parseBulkProxyLines(rawText, destination = {}) {
   const section = destination.section || 'MY_FIXED';
   const folderName = destination.folderName || 'Other IP';
-  const defaultProtocol = String(destination.protocol || 'HTTP').toUpperCase();
+  const defaultProtocol = String(destination.protocol || 'AUTO').toUpperCase();
   const lines = String(rawText || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const valid = [];
   const invalid = [];
 
   for (const line of lines) {
-    try {
-      let protocol = defaultProtocol;
-      let host = '';
-      let port = 0;
-      let username = '';
-      let password = '';
-
-      if (line.includes('://')) {
-        const u = new URL(line);
-        protocol = u.protocol.replace(':', '').toUpperCase();
-        if (protocol === 'SOCKS5H') protocol = 'SOCKS5';
-        host = u.hostname;
-        port = Number(u.port);
-        username = decodeURIComponent(u.username || '');
-        password = decodeURIComponent(u.password || '');
-      } else if (line.includes('@')) {
-        const [credPart, addrPart] = line.split('@');
-        const cIdx = credPart.indexOf(':');
-        if (cIdx > 0) {
-          username = credPart.slice(0, cIdx);
-          password = credPart.slice(cIdx + 1);
-        }
-        const pIdx = addrPart.lastIndexOf(':');
-        host = addrPart.slice(0, pIdx);
-        port = Number(addrPart.slice(pIdx + 1));
-      } else {
-        const parts = line.split(':');
-        if (parts.length === 2) {
-          [host, port] = [parts[0], Number(parts[1])];
-        } else if (parts.length >= 4) {
-          host = parts[0];
-          port = Number(parts[1]);
-          username = parts[2];
-          password = parts.slice(3).join(':');
-        }
-      }
-      if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-        invalid.push(line);
-        continue;
-      }
-      valid.push({
-        section,
-        folderName: section === 'OTHER_IP' ? folderName : section,
-        protocol: ['HTTP', 'HTTPS', 'SOCKS5'].includes(protocol) ? protocol : 'HTTP',
-        host: host.trim(),
-        port,
-        username: username.trim(),
-        password,
-        source: section === 'FREE' ? 'MANUAL_FREE' : 'USER',
-        lastTestStatus: 'UNTESTED',
-      });
-    } catch {
+    if (line.startsWith('#') || line.startsWith('//')) continue;
+    const parsed = parseFlexibleProxyInput(line, defaultProtocol);
+    if (!parsed) {
       invalid.push(line);
+      continue;
     }
+    valid.push({
+      section,
+      folderName: section === 'OTHER_IP' ? folderName : section,
+      protocol: parsed.protocol,
+      autoDetectProtocol: parsed.autoDetectProtocol,
+      host: parsed.host,
+      port: parsed.port,
+      username: parsed.username,
+      password: parsed.password,
+      source: section === 'FREE' ? 'MANUAL_FREE' : 'USER',
+      lastTestStatus: 'UNTESTED',
+    });
   }
   return { valid, invalid };
 }
@@ -585,5 +682,6 @@ module.exports = {
   parseBulkLinksText,
   defaultOrganicConfig,
   OrbitalStore,
+  parseFlexibleProxyInput,
   parseBulkProxyLines,
 };
