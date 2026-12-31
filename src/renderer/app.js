@@ -94,6 +94,25 @@
     return isNameHideOn() ? (tabEntry.proxySafeName || 'DIRECT - own IP') : (tabEntry.proxyLabel || 'DIRECT');
   }
 
+  function formatSpacingMs(ms) {
+    const v = Number(ms || 0);
+    if (v <= 0) return '—';
+    const totalSec = Math.round(v / 1000);
+    if (totalSec < 60) return `${totalSec}s`;
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${m}m${s > 0 ? ` ${s}s` : ''}`;
+  }
+
+  function formatZoneClock(tz) {
+    if (!tz) return '';
+    try {
+      return new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+    } catch {
+      return '';
+    }
+  }
+
   function getCommunityUrls() {
     const cfg = (appData && appData.admin && appData.admin.config) || {};
     return {
@@ -114,6 +133,7 @@
     if (tabName === 'reports') renderReportsAndSettings();
     if (tabName === 'devices') renderDeviceIsolationScreen();
     if (tabName === 'storage') refreshStorageManager();
+    if (tabName === 'logs') refreshLogsTab();
     if (tabName === 'diagnostics') renderPrivacyDiagnosticsScreen();
     if (tabName === 'sessions') {
       startLiveScreenLoop();
@@ -602,12 +622,22 @@
     $('sch-visible-browser').checked = baseSpec.visibleBrowser !== false;
     $('sch-tab-min').value = String(baseSpec.tabMin || 2);
     $('sch-tab-max').value = String(baseSpec.tabMax || 6);
+    $('sch-gap-mode-min').value = String(baseSpec.gapMinMin || 2);
+    $('sch-gap-mode-max').value = String(baseSpec.gapMaxMin || 6);
     $('sch-cycles').value = String(baseSpec.autoCycles || 3);
     $('sch-run-window').value = baseSpec.runWindowMode || 'NONE';
+    $('sch-duration-mins').value = String(baseSpec.durationMinutes || 60);
+    $('sch-win-start').value = baseSpec.windowStartTime || '10:00';
+    $('sch-win-end').value = baseSpec.windowEndTime || '14:00';
+    $('sch-restart-cycle').checked = baseSpec.autoRestartCycle !== false;
     $('sch-ref-min').value = String(baseSpec.refreshMinSec || 25);
     $('sch-ref-max').value = String(baseSpec.refreshMaxSec || 60);
     $('sch-scr-min').value = String(baseSpec.scrollMinSec || 4);
     $('sch-scr-max').value = String(baseSpec.scrollMaxSec || 10);
+    $('sch-smart-click').checked = baseSpec.smartAutoClick !== false;
+    $('sch-human-timing').checked = baseSpec.humanTiming !== false;
+    $('sch-rand-waits').checked = baseSpec.randomizedWaits !== false;
+    $('sch-low-mem').checked = baseSpec.lowMemoryPause !== false;
 
     schOrganicDraft = JSON.parse(JSON.stringify(baseSpec.organic || appData.state.organicConfig || {}));
     $('sch-org-enabled').checked = Boolean(schOrganicDraft.enabled);
@@ -639,8 +669,12 @@
     $('sch-custom-js-wrap').classList.toggle('hidden', $('sch-mode').value !== 'CUSTOM_JS');
     $('sch-manual-device-wrap').classList.toggle('hidden', $('sch-device-mix').value !== 'MANUAL');
     $('sch-auto-mode-box').classList.toggle('hidden', !$('sch-auto-mode').checked);
+    const rw = $('sch-run-window').value;
+    $('sch-duration-wrap').classList.toggle('hidden', rw !== 'DURATION');
+    $('sch-timewindow-wrap').classList.toggle('hidden', rw !== 'TIME_WINDOW');
     $('sch-pool-ticks').classList.toggle('hidden', $('sch-routing-mode').value === 'DIRECT');
     $('sch-other-folders-ticks').classList.toggle('hidden', $('sch-routing-mode').value === 'DIRECT');
+    $('sch-proxy-btns-row').classList.toggle('hidden', $('sch-routing-mode').value === 'DIRECT');
     const schShowCountries = $('sch-routing-mode').value !== 'DIRECT' && $('sch-pool-free').checked;
     $('sch-free-countries-wrap').classList.toggle('hidden', !schShowCountries);
   }
@@ -1036,8 +1070,8 @@
           <div class="run-tile"><div class="run-tile-val">${ramPct}%</div><div class="run-tile-lbl">RAM</div></div>
           <div class="run-tile"><div class="run-tile-val">${curSes.cycles}</div><div class="run-tile-lbl">Cycles</div></div>
           <div class="run-tile"><div class="run-tile-val">${curSes.tabsOpened}</div><div class="run-tile-lbl">Total Tabs</div></div>
-          <div class="run-tile"><div class="run-tile-val">${curSes.tabCap || 6}</div><div class="run-tile-lbl">Live Cap</div></div>
-          <div class="run-tile"><div class="run-tile-val" style="font-size:13px;">${escapeHtml(curSes.mode || 'WORKFLOW')}</div><div class="run-tile-lbl">Mode</div></div>
+          <div class="run-tile"><div class="run-tile-val">${formatSpacingMs(curSes.lastSpacingMs)}</div><div class="run-tile-lbl">Spacing</div></div>
+          <div class="run-tile"><div class="run-tile-val">${curSes.slowdownEvents || 0}/${curSes.backoffEvents || 0}</div><div class="run-tile-lbl">Slow/Backoff</div></div>
         </div>
 
         ${curSes.status === 'RUNNING' ? `
@@ -1050,7 +1084,12 @@
         ` : ''}
 
         <div class="tab-strip-row small-mt">
-          ${tabs.map((t, idx) => `
+          ${tabs.length ? tabs.map((t, idx) => {
+            const ipBadge = t.ipState === 'VERIFIED'
+              ? '<span class="badge green">VERIFIED</span>'
+              : (t.ipState === 'PROVISIONAL' ? '<span class="badge amber">PROVISIONAL</span>' : '<span class="badge">DIRECT</span>');
+            const zoneClock = formatZoneClock(t.timezone);
+            return `
             <div class="tab-strip-card ${curTab && t.id === curTab.id ? 'active' : ''}" data-tid="${escapeHtml(t.id)}">
               <div class="row-gap" style="justify-content:space-between;flex-wrap:nowrap;">
                 <div class="row-gap" style="flex-wrap:nowrap;min-width:0;">
@@ -1059,13 +1098,20 @@
                 </div>
                 <span class="badge">${formatBytesShort(t.dataBytes)}</span>
               </div>
-              <div class="muted">${escapeHtml(t.viewportLabel || t.category)} · ${escapeHtml(formatTabProxyLabel(t))}</div>
+              <div class="row-gap" style="margin:2px 0;">${ipBadge} <span class="muted">${escapeHtml(t.viewportLabel || t.category)}</span></div>
+              <div class="muted">${escapeHtml(formatTabProxyLabel(t))}</div>
               <div class="muted">Device: ${escapeHtml(t.deviceName || 'Selecting preset...')}</div>
               <div class="muted">Exit IP: <strong>${escapeHtml(t.exitIp)}</strong> ${t.country ? `· ${escapeHtml(t.country)}` : ''}</div>
-              <div class="muted">${escapeHtml(t.timezone || '-')} · ${escapeHtml(t.locale || '-')}</div>
+              <div class="muted">${zoneClock ? `${escapeHtml(zoneClock)} · ` : ''}${escapeHtml(t.timezone || '-')} · ${escapeHtml(t.locale || '-')}</div>
               <div style="color:var(--primary);font-weight:700;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t.stepLabel)}</div>
+              <div class="row-gap" style="margin-top:4px;">
+                <button class="btn-soft sm btn-tab-inspect" data-tid="${escapeHtml(t.id)}">Inspect JS</button>
+                <button class="btn-soft sm btn-tab-netdiag" data-tid="${escapeHtml(t.id)}">Net Diag</button>
+                <button class="btn-danger sm btn-tab-wipe" data-tid="${escapeHtml(t.id)}" title="Wipe &amp; close tab">✕ Wipe</button>
+              </div>
             </div>
-          `).join('')}
+          `;
+          }).join('') : `<div class="muted" style="padding:12px 14px;background:var(--card-inner);border:1px solid var(--border);border-radius:12px;width:100%;">No active tabs on screen (${escapeHtml(curSes.statusMessage || 'waiting / wiped')}). Wiped or failed tabs are removed automatically.</div>`}
         </div>
       </div>
     `;
@@ -1084,6 +1130,43 @@
         lastPreviewUrlSync = '';
         renderSessionsScreen();
         requestLiveFrameNow();
+      };
+    });
+    el.querySelectorAll('.btn-tab-inspect').forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        activeTabId = b.dataset.tid;
+        runLiveViewerAction('inspect');
+      };
+    });
+    el.querySelectorAll('.btn-tab-netdiag').forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        const picked = tabs.find((x) => x.id === b.dataset.tid) || curTab;
+        const zoneClock = picked ? formatZoneClock(picked.timezone) : '';
+        const items = [
+          ['Session Status', curSes.status],
+          ['Tab / Mode', picked ? `${picked.title} · ${picked.ipState || 'DIRECT'}` : '-'],
+          ['Routing Summary', picked ? formatTabProxyLabel(picked) : 'DIRECT'],
+          ['Verified Exit IP', picked ? `${picked.exitIp} (${picked.country || '-'})` : '-'],
+          ['DNS & WebRTC Policy', 'disable_non_proxied_udp + AsyncDns OFF'],
+          ['Timezone / Local Time', picked ? `${zoneClock ? `${zoneClock} · ` : ''}${picked.timezone} · ${picked.locale}` : '-'],
+          ['Tab / Session Data', `${picked ? formatBytesShort(picked.dataBytes) : '0 B'} / ${formatBytesShort(curSes.dataBytes)}`],
+        ];
+        $('env-check-verdict').textContent = 'Network Diagnostics';
+        $('env-check-verdict').className = 'badge';
+        $('env-check-grid').innerHTML = items.map(([k, v]) => `
+          <div class="env-cell"><strong style="color:var(--primary);">${escapeHtml(k)}</strong><div>${escapeHtml(v)}</div></div>
+        `).join('');
+        openModal('modal-env-check');
+      };
+    });
+    el.querySelectorAll('.btn-tab-wipe').forEach((b) => {
+      b.onclick = async (e) => {
+        e.stopPropagation();
+        activeTabId = b.dataset.tid;
+        await runLiveViewerAction('close');
+        showToast('Tab profile wiped & closed');
       };
     });
     el.querySelectorAll('.btn-ses-add-tab').forEach((b) => {
@@ -1483,6 +1566,44 @@
     `).join('');
   }
 
+  async function copyTextWithFeedback(text, successMsg = 'Logs copied to clipboard!') {
+    const val = String(text || '').trim();
+    if (!val) return showToast('Nothing to copy yet');
+    try { await api.copyText(val); } catch {}
+    try { if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(val); } catch {}
+    showToast(successMsg);
+  }
+
+  function formatCombinedErrorReport(res) {
+    if (!res) return '';
+    const sections = [];
+    sections.push(`Orbital PC v${res.version || '1.0.0'} · ${res.platform || 'Windows'} · ${new Date().toISOString()}`);
+    if (res.sessionErrors && res.sessionErrors.length) {
+      sections.push(`\n--- Session / Proxy / Tab Errors (${res.sessionErrors.length}) ---\n` + res.sessionErrors.join('\n'));
+    }
+    if (res.runtimeErrorLines && res.runtimeErrorLines.length) {
+      sections.push(`\n--- Runtime Error Lines (${res.runtimeErrorLines.length}) ---\n` + res.runtimeErrorLines.join('\n'));
+    }
+    if (res.crashText && res.crashText.trim()) {
+      sections.push(`\n--- Persistent Error & Crash Log (${res.filePath || 'local'}) ---\n` + res.crashText.trim());
+    }
+    if (sections.length === 1) {
+      sections.push('\nNo errors or crashes recorded yet.');
+    }
+    return sections.join('\n');
+  }
+
+  async function refreshLogsTab() {
+    const box = $('logs-combined-box');
+    if (!box) return;
+    const res = await api.getErrorLogs();
+    const formatted = formatCombinedErrorReport(res);
+    box.textContent = formatted;
+    const count = (res.sessionErrors ? res.sessionErrors.length : 0) + (res.crashText ? res.crashText.split('=== ').length - 1 : 0);
+    if ($('logs-error-count')) $('logs-error-count').textContent = `${count} error entry(s)`;
+    if ($('logs-tab-meta') && res.filePath) $('logs-tab-meta').textContent = `Local Log File: ${res.filePath}`;
+  }
+
   async function refreshStorageManager() {
     const listEl = $('storage-categories-list');
     if (!listEl) return;
@@ -1604,15 +1725,33 @@
     showToast(res.lastError ? `Panel check fail-open: ${res.lastError}` : 'Panel status synced');
   };
   $('btn-view-crash-log').onclick = async () => {
-    const res = await api.getCrashLog();
-    $('crash-log-content').textContent = (res && res.text) ? res.text : 'No crash errors recorded yet.';
+    const res = await api.getErrorLogs();
+    $('crash-log-content').textContent = formatCombinedErrorReport(res);
     if (res && res.filePath) $('crash-log-path').textContent = res.filePath;
     openModal('modal-crash-log');
   };
+  $('btn-copy-crash-log').onclick = () => copyTextWithFeedback($('crash-log-content').textContent, 'Error logs copied! Paste & send to support.');
   $('btn-clear-crash-log').onclick = async () => {
     await api.clearCrashLog();
-    $('crash-log-content').textContent = 'Crash log cleared.';
-    showToast('Crash log cleared');
+    $('crash-log-content').textContent = 'Logs cleared.';
+    if ($('logs-combined-box')) $('logs-combined-box').textContent = 'Logs cleared.';
+    showToast('Error logs cleared');
+  };
+  $('btn-refresh-logs').onclick = () => refreshLogsTab();
+  $('btn-copy-all-logs').onclick = async () => {
+    const res = await api.getErrorLogs();
+    await copyTextWithFeedback(formatCombinedErrorReport(res), 'Error logs copied! Paste & send.');
+  };
+  $('btn-save-logs-file').onclick = async () => {
+    const res = await api.getErrorLogs();
+    const txt = formatCombinedErrorReport(res);
+    const saved = await api.saveTextFile({ defaultName: 'orbital-pc-error-logs.txt', content: txt });
+    if (!saved.canceled) showToast('Error logs saved to .txt file');
+  };
+  $('btn-clear-logs-tab').onclick = async () => {
+    await api.clearCrashLog();
+    await refreshLogsTab();
+    showToast('Logs cleared');
   };
   $('px-name-hide-toggle').onchange = async () => {
     await api.updateSettings({ proxyNameHide: $('px-name-hide-toggle').checked });
@@ -1826,8 +1965,10 @@
   $('btn-clear-single-proxy').onclick = () => { selectedSingleProxyId = null; renderAll(); };
   $('btn-open-add-proxy').onclick = () => openModal('modal-add-proxy');
   $('btn-auto-open-add-proxy').onclick = () => openModal('modal-add-proxy');
+  $('btn-sch-open-add-proxy').onclick = () => openModal('modal-add-proxy');
   $('btn-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
   $('btn-auto-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
+  $('btn-sch-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
 
   $('btn-save-proxy').onclick = async () => {
     const host = $('px-host').value.trim();
@@ -1913,7 +2054,7 @@
   $('btn-save-schedule-from-auto').onclick = () => openScheduleEditor(null, buildCurrentAutomationSpec());
   $('btn-open-add-schedule').onclick = () => openScheduleEditor(null, null);
 
-  ['sch-timing-mode', 'sch-mode', 'sch-device-mix', 'sch-auto-mode', 'sch-routing-mode'].forEach((id) => {
+  ['sch-timing-mode', 'sch-mode', 'sch-device-mix', 'sch-auto-mode', 'sch-run-window', 'sch-routing-mode'].forEach((id) => {
     $(id).onchange = syncScheduleModalVisibility;
   });
   $('auto-device-mix').onchange = () => {
@@ -1964,13 +2105,23 @@
         autoMode: $('sch-auto-mode').checked,
         tabMin: Number($('sch-tab-min').value || 2),
         tabMax: Number($('sch-tab-max').value || 6),
+        gapMinMin: Number($('sch-gap-mode-min').value || 2),
+        gapMaxMin: Number($('sch-gap-mode-max').value || 6),
         autoCycles: Number($('sch-cycles').value || 3),
         runWindowMode: $('sch-run-window').value,
+        durationMinutes: Number($('sch-duration-mins').value || 60),
+        windowStartTime: $('sch-win-start').value.trim() || '10:00',
+        windowEndTime: $('sch-win-end').value.trim() || '14:00',
+        autoRestartCycle: $('sch-restart-cycle').checked,
         visibleBrowser: $('sch-visible-browser').checked,
         refreshMinSec: Number($('sch-ref-min').value || 25),
         refreshMaxSec: Number($('sch-ref-max').value || 60),
         scrollMinSec: Number($('sch-scr-min').value || 4),
         scrollMaxSec: Number($('sch-scr-max').value || 10),
+        smartAutoClick: $('sch-smart-click').checked,
+        humanTiming: $('sch-human-timing').checked,
+        randomizedWaits: $('sch-rand-waits').checked,
+        lowMemoryPause: $('sch-low-mem').checked,
         organic: organicSpec,
         routing: {
           mode: $('sch-routing-mode').value,
@@ -2060,15 +2211,17 @@
         $('env-check-grid').innerHTML = res.scorecard.map((c) => {
           const cls = c.status === 'PASS' ? 'green' : (c.status === 'FAIL' ? 'red' : 'amber');
           return `<div class="env-cell"><div class="card-head-row"><strong style="color:var(--primary);">${escapeHtml(c.title)}</strong><span class="badge ${cls}">${escapeHtml(c.status)}</span></div><div class="muted">${escapeHtml(c.detail)}</div></div>`;
-        }).join('') + `<div class="env-cell" style="grid-column:1 / -1;"><strong style="color:var(--primary);">User-Agent</strong><div class="muted">${escapeHtml(d.userAgent || '-')}</div></div>`;
+        }).join('') + `<div class="env-cell" style="grid-column:1 / -1;"><strong style="color:var(--primary);">Live JS Audit · User-Agent</strong><div class="muted">${escapeHtml(d.userAgent || '-')}</div></div>`;
       } else {
         const items = [
           ['Exit IP', `${d.exitIp || '-'} (${d.country || '-'})`],
           ['Device Preset', d.deviceName || '-'],
-          ['Timezone', d.timezone || '-'],
+          ['Intl TimeZone / Offset', `${d.timezone || '-'} (${d.offsetMinutes ?? '?'} min)`],
           ['navigator.webdriver', String(d.webdriver)],
-          ['Platform / Screen', `${d.platform || '-'} · ${d.screen || '-'}`],
-          ['CPU / Memory', `${d.hardwareConcurrency || '-'} cores · ${d.deviceMemory || '-'} GB`],
+          ['Platform / Screen', `${d.platform || '-'} · ${d.screen || '-'} (DPR ${d.dpr || '?'})`],
+          ['CPU / Memory / Touch', `${d.hardwareConcurrency || '-'} cores · ${d.deviceMemory || '-'} GB · Touch ${d.maxTouchPoints ?? '?'}`],
+          ['WebGL', `${d.webglVendor || '-'} / ${d.webglRenderer || '-'}`],
+          ['Notifications / Cookies', `${d.notificationPermission || 'default'} · ${d.cookieCount ?? 0} cookie(s)`],
           ['Languages', Array.isArray(d.languages) ? d.languages.join(', ') : String(d.languages || '-')],
           ['User-Agent', d.userAgent || '-'],
         ];
@@ -2091,8 +2244,22 @@
   $('btn-live-inspect').onclick = () => runLiveViewerAction('inspect');
   $('btn-live-close').onclick = () => runLiveViewerAction('close');
   document.querySelectorAll('.btn-vp-mode').forEach((btn) => {
-    btn.onclick = () => runLiveViewerAction('resizeProfile', { mode: btn.dataset.vpmode });
+    btn.onclick = () => {
+      const m = btn.dataset.vpmode;
+      const customWrap = $('live-vp-custom-wrap');
+      if (customWrap) customWrap.classList.toggle('hidden', m !== 'CUSTOM');
+      if (m !== 'CUSTOM') {
+        runLiveViewerAction('resizeProfile', { mode: m });
+      } else {
+        document.querySelectorAll('.btn-vp-mode').forEach((x) => x.classList.toggle('active', x === btn));
+      }
+    };
   });
+  $('btn-vp-apply-custom').onclick = () => {
+    const w = Number($('live-vp-custom-w').value || 412);
+    const h = Number($('live-vp-custom-h').value || 892);
+    runLiveViewerAction('resizeProfile', { mode: 'CUSTOM', width: w, height: h });
+  };
   $('btn-live-go').onclick = () => runLiveViewerAction('goto', { url: $('live-tab-url-input').value });
   $('live-tab-url-input').onkeydown = (e) => {
     if (e.key === 'Enter') runLiveViewerAction('goto', { url: $('live-tab-url-input').value });

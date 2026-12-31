@@ -378,6 +378,36 @@ class AutomationRunner {
     this.abortControllers = new Map();
     this.scheduleTimer = null;
     this.remotePaused = false;
+    this.recentErrorLogs = [];
+  }
+
+  recordErrorLog(source, msg) {
+    const clean = String(msg || '').trim();
+    if (!clean) return;
+    const stamp = new Date().toISOString();
+    this.recentErrorLogs.unshift(`[${stamp}] [${source}] ${clean}`);
+    if (this.recentErrorLogs.length > 200) {
+      this.recentErrorLogs.length = 200;
+    }
+    if (typeof this.hooks.onError === 'function') {
+      try { this.hooks.onError(source, new Error(clean)); } catch {}
+    }
+  }
+
+  getRecentErrorLogs() {
+    return this.recentErrorLogs.slice();
+  }
+
+  clearRecentErrorLogs() {
+    this.recentErrorLogs = [];
+    for (const s of this.sessions.values()) {
+      s.errorLogs = [];
+    }
+  }
+
+  removeTabFromSession(session, tabId) {
+    if (!session || !Array.isArray(session.tabs)) return;
+    session.tabs = session.tabs.filter((t) => t.id !== tabId);
   }
 
   setRemotePaused(paused) {
@@ -491,6 +521,9 @@ class AutomationRunner {
         refreshes: s.refreshes || 0,
         dataBytes: s.dataBytes || 0,
         errors: s.errors,
+        lastSpacingMs: s.lastSpacingMs || 0,
+        slowdownEvents: s.slowdownEvents || 0,
+        backoffEvents: s.backoffEvents || 0,
         deviceMix: s.spec.deviceMix || 'MIXED',
         tabCap: Math.max(1, Number((this.store.state.settings && this.store.state.settings.maxConcurrentLiveTabs) || 6)),
         statusMessage: s.statusMessage,
@@ -550,6 +583,9 @@ class AutomationRunner {
       refreshes: 0,
       dataBytes: 0,
       errors: 0,
+      lastSpacingMs: 0,
+      slowdownEvents: 0,
+      backoffEvents: 0,
       statusMessage: 'Initializing browser & routing pool...',
       tabs: [],
       logs: [],
@@ -620,6 +656,7 @@ class AutomationRunner {
               session.status = 'ERROR';
               session.statusMessage = prePool.reason || 'All proxies resting / in 24h cooldown.';
               this.pushSessionLog(session, session.statusMessage);
+              this.recordErrorLog('PreStartCheck', session.statusMessage);
               return;
             }
             const preCheck = await checkCandidatesWithRetry(prePool.ordered, {
@@ -634,7 +671,9 @@ class AutomationRunner {
             if (!preCheck.working.length) {
               session.status = 'ERROR';
               session.statusMessage = 'No working proxy found after automatic retries. Direct fallback blocked.';
-              this.pushSessionLog(session, `${session.statusMessage} (${preCheck.failedLabels.slice(0, 4).join(', ')})`);
+              const failDetail = `${session.statusMessage} (${preCheck.failedLabels.slice(0, 4).join(', ')})`;
+              this.pushSessionLog(session, failDetail);
+              this.recordErrorLog('PreStartCheck', failDetail);
               return;
             }
             precheckedWorkingIds = new Set(preCheck.working.map((p) => p.id));
@@ -672,6 +711,8 @@ class AutomationRunner {
             if (lowMemEnabled) {
               const ramPct = getSystemRamUsedPct();
               if (ramPct >= ramThreshold) {
+                session.slowdownEvents = (session.slowdownEvents || 0) + 1;
+                session.lastSpacingMs = 4000;
                 this.pushSessionLog(session, `RAM guard paused slot ${slotIndex + 1} (${ramPct}% >= ${ramThreshold}%), waiting 4s...`);
                 await sleep(4000);
               }
@@ -740,9 +781,12 @@ class AutomationRunner {
                 break;
               }
 
+              session.backoffEvents = (session.backoffEvents || 0) + 1;
+              const backoffWaitMs = Math.round(randRange(1800, 3600));
+              session.lastSpacingMs = backoffWaitMs;
               session.statusMessage = `IP nahi mila / load fail — Slot ${slotIndex + 1} retrying (${retryAttempt + 1}/5)...`;
               this.pushSessionLog(session, `Slot ${slotIndex + 1}: ${outcome && outcome.reason ? outcome.reason : 'tab failed'}, replacing tab with fresh IP (retry ${retryAttempt + 1}/5)...`);
-              await sleep(Math.round(randRange(1800, 3600)));
+              await sleep(backoffWaitMs);
             }
 
             if (session.stopped) break;
@@ -757,6 +801,7 @@ class AutomationRunner {
                 : randRange(3000, 7200);
               const hourMult = computeHourlyPacingMultiplier();
               const waitCycleMs = Math.round(baseGapMs * hourMult);
+              session.lastSpacingMs = waitCycleMs;
               this.pushSessionLog(session, `Slot ${slotIndex + 1}: wiped cleanly; waiting ${(waitCycleMs / 1000).toFixed(1)}s (24h pacing x${hourMult.toFixed(2)}) before independent cycle ${slotCycle + 1}...`);
               await sleep(waitCycleMs);
             }
@@ -835,6 +880,7 @@ class AutomationRunner {
       category,
       status: 'Verifying IP...',
       exitIp: proxyCandidate ? 'Verifying...' : 'DIRECT',
+      ipState: proxyCandidate ? 'PROVISIONAL' : 'DIRECT',
       country: '',
       timezone: '',
       locale: '',
@@ -892,6 +938,7 @@ class AutomationRunner {
           tabEntry.status = 'Proxy Verify Failed';
           tabEntry.exitIp = 'Blocked (Fail-Closed)';
           session.errors += 1;
+          this.recordErrorLog(`Tab ${tabIndex + 1} (${proxyCandidate.profileName})`, 'Proxy exit IP verification failed / duplicate / cooled down');
           this.emitUpdate(this.getPublicSnapshot());
           return { ok: false, failedProxyId: proxyCandidate.id, reason: 'Proxy exit IP verify failed / duplicate / cooled down' };
         }
@@ -906,6 +953,7 @@ class AutomationRunner {
           lon: Number.isFinite(Number(verified.lon)) ? Number(verified.lon) : catalogReg.lon,
         };
         tabEntry.exitIp = verifiedIp;
+        tabEntry.ipState = 'VERIFIED';
         tabEntry.country = verified.countryCode;
         tabEntry.timezone = region.timezone || '';
         tabEntry.locale = region.locale || '';
@@ -1205,6 +1253,7 @@ class AutomationRunner {
       tabEntry.stepLabel = err.message || 'Tab error';
       session.errors += 1;
       this.pushSessionLog(session, `Tab ${tabIndex + 1} error: ${err.message}`);
+      this.recordErrorLog(`Tab ${tabIndex + 1}`, err.message || 'Tab error');
       return { ok: false, failedProxyId: proxyCandidate ? proxyCandidate.id : null, reason: err.message || 'Tab error' };
     } finally {
       session.activeExitIps.delete(tabEntry.id);
@@ -1213,6 +1262,8 @@ class AutomationRunner {
         session.contexts.delete(context);
         await context.close().catch(() => {});
       }
+      // Match Mobile wipe behaviour: once wiped/finished/failed, remove tab card immediately so UI never keeps dead zombie tabs
+      this.removeTabFromSession(session, tabEntry.id);
       this.emitUpdate(this.getPublicSnapshot());
     }
   }
@@ -1543,7 +1594,7 @@ class AutomationRunner {
       s.liveTabs.delete(tid);
       s.contexts.delete(item.context);
       await item.context.close().catch(() => {});
-      item.tabEntry.status = 'Rotated (Wiped)';
+      this.removeTabFromSession(s, tid);
     }
     this.emitUpdate(this.getPublicSnapshot());
     await sleep(1200);
@@ -1688,9 +1739,13 @@ class AutomationRunner {
     }
     if (action === 'resizeProfile') {
       const mode = String(payload.mode || 'MOBILE').toUpperCase();
-      const nextSize = mode === 'DESKTOP'
-        ? { width: 1280, height: 760 }
-        : (mode === 'TABLET' ? { width: 800, height: 1120 } : { width: 394, height: 780 });
+      const customW = Math.max(320, Math.min(2560, Math.round(Number(payload.width) || 412)));
+      const customH = Math.max(320, Math.min(1600, Math.round(Number(payload.height) || 860)));
+      const nextSize = mode === 'CUSTOM'
+        ? { width: customW, height: customH }
+        : (mode === 'DESKTOP'
+          ? { width: 1280, height: 760 }
+          : (mode === 'TABLET' ? { width: 800, height: 1120 } : { width: 394, height: 780 }));
       await item.page.setViewportSize(nextSize).catch(() => {});
       if (item.geom) {
         item.geom.viewportWidth = nextSize.width;
@@ -1706,7 +1761,7 @@ class AutomationRunner {
       s.liveTabs.delete(tabId);
       s.contexts.delete(item.context);
       await item.context.close().catch(() => {});
-      item.tabEntry.status = 'Closed & Wiped';
+      this.removeTabFromSession(s, tabId);
       this.emitUpdate(this.getPublicSnapshot());
       return { ok: true };
     }
@@ -1724,6 +1779,25 @@ class AutomationRunner {
           nativeMaskOk = Function.prototype.toString.call(navigator.permissions.query).includes('[native code]');
         } catch {}
         const dnsMeta = Boolean(document.querySelector('meta[http-equiv="x-dns-prefetch-control"][content="off"]'));
+        let webglVendor = '-';
+        let webglRenderer = '-';
+        try {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+          if (gl) {
+            const ext = gl.getExtension('WEBGL_debug_renderer_info');
+            webglVendor = ext ? String(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) || gl.getParameter(gl.VENDOR) || '-') : String(gl.getParameter(gl.VENDOR) || '-');
+            webglRenderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || gl.getParameter(gl.RENDERER) || '-') : String(gl.getParameter(gl.RENDERER) || '-');
+          }
+        } catch {}
+        let notificationPermission = 'default';
+        try {
+          if (typeof Notification !== 'undefined') notificationPermission = String(Notification.permission || 'default');
+        } catch {}
+        let cookieCount = 0;
+        try {
+          cookieCount = document.cookie ? document.cookie.split(';').filter((x) => x.trim()).length : 0;
+        } catch {}
         return {
           url: location.href,
           userAgent: navigator.userAgent,
@@ -1731,11 +1805,17 @@ class AutomationRunner {
           webdriver: navigator.webdriver,
           deviceMemory: navigator.deviceMemory,
           hardwareConcurrency: navigator.hardwareConcurrency,
+          maxTouchPoints: navigator.maxTouchPoints,
           languages: navigator.languages,
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          offsetMinutes: new Date().getTimezoneOffset(),
           screen: `${screen.width}x${screen.height}`,
           inner: `${window.innerWidth}x${window.innerHeight}`,
           dpr: window.devicePixelRatio,
+          webglVendor,
+          webglRenderer,
+          notificationPermission,
+          cookieCount,
           nativeMaskOk,
           batOwnKeys,
           dnsMeta,
@@ -1748,12 +1828,12 @@ class AutomationRunner {
         { id: 'EXIT_IP', title: 'Exit IP', status: isProxyTab ? (exitIpOk ? 'PASS' : 'FAIL') : 'UNKNOWN', detail: isProxyTab ? `${item.verifiedIp} (${(item.region && item.region.country) || '-'})` : 'DIRECT mode (own IP)' },
         { id: 'WEBRTC', title: 'WebRTC IP Guard', status: isProxyTab ? 'PASS' : 'UNKNOWN', detail: isProxyTab ? 'Host SDP/ICE rewritten to exit IP' : 'Inactive on DIRECT' },
         { id: 'DNS_PREFETCH', title: 'DNS Prefetch Control', status: isProxyTab ? (diag.dnsMeta ? 'PASS' : 'FAIL') : 'UNKNOWN', detail: isProxyTab ? (diag.dnsMeta ? 'x-dns-prefetch-control=off active' : 'Meta missing') : 'Not forced on DIRECT' },
-        { id: 'TIMEZONE', title: 'Timezone Parity', status: (diag.timezone && item.region && (!isProxyTab || diag.timezone === item.region.timezone)) ? 'PASS' : 'UNKNOWN', detail: diag.timezone || '-' },
+        { id: 'TIMEZONE', title: 'Timezone & Offset', status: (diag.timezone && item.region && (!isProxyTab || diag.timezone === item.region.timezone)) ? 'PASS' : 'UNKNOWN', detail: `${diag.timezone || '-'} (${diag.offsetMinutes ?? '?'} min)` },
         { id: 'LOCALE', title: 'Locale & Languages', status: Array.isArray(diag.languages) && diag.languages.length ? 'PASS' : 'FAIL', detail: Array.isArray(diag.languages) ? diag.languages.join(', ') : '-' },
-        { id: 'NAVIGATOR', title: 'Navigator & WebDriver', status: (diag.webdriver === false && diag.nativeMaskOk) ? 'PASS' : 'FAIL', detail: `webdriver=${diag.webdriver}, nativeMask=${diag.nativeMaskOk}` },
+        { id: 'NAVIGATOR', title: 'Hardware & WebDriver', status: (diag.webdriver === false && diag.nativeMaskOk) ? 'PASS' : 'FAIL', detail: `RAM ${diag.deviceMemory || '?'}GB · ${diag.hardwareConcurrency || '?'}c · Touch ${diag.maxTouchPoints ?? '?'} · ${diag.platform || '-'}` },
         { id: 'VIEWPORT', title: 'Viewport & DPR Sync', status: diag.screen ? 'PASS' : 'FAIL', detail: `screen=${diag.screen} · inner=${diag.inner} · dpr=${diag.dpr}` },
-        { id: 'WEBGL_CANVAS', title: 'Canvas / WebGL / Fonts', status: diag.nativeMaskOk ? 'PASS' : 'FAIL', detail: 'Masked + iframe realm parity active' },
-        { id: 'BATTERY', title: 'Battery Proxy Parity', status: diag.batOwnKeys === 0 ? 'PASS' : (diag.batOwnKeys > 0 ? 'FAIL' : 'UNKNOWN'), detail: `ownKeys=${diag.batOwnKeys}` },
+        { id: 'WEBGL_CANVAS', title: 'WebGL & Fonts Parity', status: diag.nativeMaskOk ? 'PASS' : 'FAIL', detail: `${diag.webglVendor || '-'} / ${diag.webglRenderer || '-'}` },
+        { id: 'BATTERY', title: 'Battery & Notifications', status: diag.batOwnKeys === 0 ? 'PASS' : (diag.batOwnKeys > 0 ? 'FAIL' : 'UNKNOWN'), detail: `ownKeys=${diag.batOwnKeys} · Notif=${diag.notificationPermission || 'default'} · Cookies=${diag.cookieCount ?? 0}` },
         { id: 'ISOLATION', title: 'Context Isolation', status: 'PASS', detail: `Dedicated context (${item.tabEntry.deviceName})` },
       ];
       const hasFail = scorecard.some((c) => c.status === 'FAIL');
@@ -1786,6 +1866,7 @@ class AutomationRunner {
       await ctx.close().catch(() => {});
     }
     s.contexts.clear();
+    s.tabs = [];
     if (s.browser) {
       await s.browser.close().catch(() => {});
       s.browser = null;

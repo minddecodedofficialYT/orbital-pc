@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('orbitalApi', {
   clearCooldowns: () => ipcRenderer.invoke('orbital:clearCooldowns'),
   getCrashLog: () => ipcRenderer.invoke('orbital:getCrashLog'),
   clearCrashLog: () => ipcRenderer.invoke('orbital:clearCrashLog'),
+  getErrorLogs: () => ipcRenderer.invoke('orbital:getErrorLogs'),
+  copyText: (text) => ipcRenderer.invoke('orbital:copyText', text),
   getStorageSummary: () => ipcRenderer.invoke('orbital:getStorageSummary'),
   clearStorageCategory: (category) => ipcRenderer.invoke('orbital:clearStorageCategory', category),
   refreshAdminConfig: () => ipcRenderer.invoke('orbital:refreshAdminConfig'),

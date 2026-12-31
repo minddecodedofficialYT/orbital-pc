@@ -3,7 +3,7 @@
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, Notification, clipboard } = require('electron');
 const { OrbitalStore } = require('./storage');
 const { WORKFLOW_PRESETS, DEVICE_PRESETS } = require('../shared/presets');
 const { detectAvailableBrowser, installPlaywrightChromium } = require('./browserFinder');
@@ -402,7 +402,34 @@ app.whenReady().then(() => {
 
   ipcMain.handle('orbital:clearCrashLog', () => {
     const ok = crashLogger ? crashLogger.clearCrashLog() : false;
+    runner?.clearRecentErrorLogs();
     return { ok };
+  });
+
+  ipcMain.handle('orbital:getErrorLogs', () => {
+    const sessionErrors = runner ? runner.getRecentErrorLogs() : [];
+    const crashText = crashLogger ? crashLogger.readCrashLog() : '';
+    const runtimeLogs = [];
+    for (const ses of (runner ? runner.getPublicSnapshot().sessions : [])) {
+      for (const line of (ses.logs || [])) {
+        if (/error|fail|blocked|timeout|rejected|abort|stopped/i.test(line)) {
+          runtimeLogs.push(`[${ses.name}] ${line}`);
+        }
+      }
+    }
+    return {
+      version: app.getVersion(),
+      platform: `${os.platform()} ${os.release()} (${os.arch()})`,
+      filePath: crashLogger ? crashLogger.filePath : '',
+      sessionErrors,
+      runtimeErrorLines: runtimeLogs,
+      crashText,
+    };
+  });
+
+  ipcMain.handle('orbital:copyText', (_, text) => {
+    clipboard.writeText(String(text || ''));
+    return { ok: true };
   });
 
   ipcMain.handle('orbital:getStorageSummary', () => {

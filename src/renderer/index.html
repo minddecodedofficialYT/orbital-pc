@@ -28,6 +28,7 @@
           <button class="nav-item" data-tab="diagnostics">Privacy Diagnostics</button>
           <button class="nav-item" data-tab="devices">Device Isolation</button>
           <button class="nav-item" data-tab="storage">Data &amp; Storage</button>
+          <button class="nav-item" data-tab="logs">Logs &amp; Errors</button>
           <button class="nav-item" data-tab="reports">Profile &amp; Settings</button>
         </nav>
       </div>
@@ -326,7 +327,13 @@
               <button class="sel-chip active btn-vp-mode" data-vpmode="MOBILE" id="btn-vp-mobile">Mobile 394</button>
               <button class="sel-chip btn-vp-mode" data-vpmode="TABLET" id="btn-vp-tablet">Tablet 800</button>
               <button class="sel-chip btn-vp-mode" data-vpmode="DESKTOP" id="btn-vp-desktop">Desktop 1280</button>
+              <button class="sel-chip btn-vp-mode" data-vpmode="CUSTOM" id="btn-vp-custom">Custom</button>
             </div>
+          </div>
+          <div id="live-vp-custom-wrap" class="row-gap hidden small-mt">
+            <label>W <input id="live-vp-custom-w" type="number" min="320" max="2560" value="412" style="width:86px" /></label>
+            <label>H <input id="live-vp-custom-h" type="number" min="320" max="1600" value="892" style="width:86px" /></label>
+            <button id="btn-vp-apply-custom" class="btn-soft sm">Apply Size</button>
           </div>
 
           <div id="live-step-banner" class="step-banner-pill small-mt">🌐 Initializing isolated tab...</div>
@@ -338,7 +345,7 @@
               <button id="btn-live-reload" class="btn-soft sm">↻</button>
               <input id="live-tab-url-input" type="text" placeholder="https://..." style="flex:1;" />
               <button id="btn-live-go" class="btn-gradient sm">Go</button>
-              <button id="btn-live-inspect" class="btn-soft sm">🛡 Privacy Check</button>
+              <button id="btn-live-inspect" class="btn-soft sm">🧪 Inspect JS</button>
               <button id="btn-live-popout" class="btn-soft sm">↗ Window</button>
               <button id="btn-live-close" class="btn-danger sm">✕</button>
             </div>
@@ -472,6 +479,32 @@
         </div>
       </section>
 
+      <!-- LOGS & ERROR REPORTS (EASY COPY FOR SUPPORT) -->
+      <section id="tab-logs" class="tab-panel">
+        <div class="page-head">
+          <div>
+            <div class="kicker">DIAGNOSTIC ERROR &amp; CRASH LOGS</div>
+            <h1>Logs</h1>
+          </div>
+          <div class="row-gap">
+            <button id="btn-refresh-logs" class="btn-soft">Refresh</button>
+            <button id="btn-copy-all-logs" class="btn-gradient">Copy Error Logs</button>
+            <button id="btn-save-logs-file" class="btn-soft">Save (.txt)</button>
+            <button id="btn-clear-logs-tab" class="btn-danger">Clear Logs</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>Captured Errors, Proxy Failures &amp; App Crashes</h3>
+              <p class="muted" id="logs-tab-meta">Local error log (copy &amp; send when reporting any bug)</p>
+            </div>
+            <span class="badge" id="logs-error-count">0 entries</span>
+          </div>
+          <pre id="logs-combined-box" class="log-box" style="max-height:460px;">No errors logged yet.</pre>
+        </div>
+      </section>
+
       <!-- SCHEDULES -->
       <section id="tab-schedules" class="tab-panel">
         <div class="page-head">
@@ -532,7 +565,7 @@
             </div>
             <div class="row-gap">
               <button id="btn-check-admin-now" class="btn-soft">Check Updates / Panel</button>
-              <button id="btn-view-crash-log" class="btn-soft">View Crash Log</button>
+              <button id="btn-view-crash-log" class="btn-soft">Logs / Errors</button>
             </div>
           </div>
           <div class="stats-grid small-mt">
@@ -835,17 +868,29 @@
           <label class="tick-chip"><input id="sch-visible-browser" type="checkbox" checked /> Show Browser</label>
         </div>
 
-        <div id="sch-auto-mode-box" class="form-row hidden">
-          <label>TabMin <input id="sch-tab-min" type="number" min="1" max="20" value="2" /></label>
-          <label>TabMax <input id="sch-tab-max" type="number" min="1" max="20" value="6" /></label>
-          <label>Max Cycles <input id="sch-cycles" type="number" min="1" max="200" value="3" /></label>
-          <label>Run Window
-            <select id="sch-run-window">
-              <option value="NONE">No Limit</option>
-              <option value="DURATION">Duration (60m default)</option>
-              <option value="TIME_WINDOW">Time Window</option>
-            </select>
-          </label>
+        <div id="sch-auto-mode-box" class="col-stack hidden">
+          <div class="form-row">
+            <label>TabMin <input id="sch-tab-min" type="number" min="1" max="20" value="2" /></label>
+            <label>TabMax <input id="sch-tab-max" type="number" min="1" max="20" value="6" /></label>
+            <label>GapMin (min) <input id="sch-gap-mode-min" type="number" min="1" max="240" value="2" /></label>
+            <label>GapMax (min) <input id="sch-gap-mode-max" type="number" min="1" max="240" value="6" /></label>
+            <label>Max Cycles <input id="sch-cycles" type="number" min="1" max="200" value="3" /></label>
+            <label>Run Window
+              <select id="sch-run-window">
+                <option value="NONE">No Limit</option>
+                <option value="DURATION">Duration (Minutes)</option>
+                <option value="TIME_WINDOW">Time Window (HH:MM)</option>
+              </select>
+            </label>
+          </div>
+          <div id="sch-duration-wrap" class="form-row hidden">
+            <label>Duration (minutes) <input id="sch-duration-mins" type="number" min="5" max="1440" value="60" /></label>
+          </div>
+          <div id="sch-timewindow-wrap" class="form-row hidden">
+            <label>Start Time (HH:MM) <input id="sch-win-start" type="text" value="10:00" /></label>
+            <label>End Time (HH:MM) <input id="sch-win-end" type="text" value="14:00" /></label>
+          </div>
+          <label class="check-row"><input id="sch-restart-cycle" type="checkbox" checked /> Auto Restart Cycle (Deep Clean &amp; fresh IP per cycle)</label>
         </div>
 
         <div class="form-row">
@@ -855,6 +900,12 @@
           <label>Scroll Min/Max (s)
             <div class="row-gap"><input id="sch-scr-min" type="number" value="4" /><input id="sch-scr-max" type="number" value="10" /></div>
           </label>
+        </div>
+        <div class="chip-grid">
+          <label class="tick-chip"><input id="sch-smart-click" type="checkbox" checked /> Smart Auto-Click</label>
+          <label class="tick-chip"><input id="sch-human-timing" type="checkbox" checked /> Human Timing Trails</label>
+          <label class="tick-chip"><input id="sch-rand-waits" type="checkbox" checked /> Randomized Waits (15% skip)</label>
+          <label class="tick-chip"><input id="sch-low-mem" type="checkbox" checked /> RAM Pause Guard</label>
         </div>
 
         <div class="divider"></div>
@@ -872,6 +923,10 @@
         </div>
         <div id="sch-other-folders-ticks" class="chip-grid"></div>
         <div id="sch-free-countries-wrap" class="chip-grid hidden small-mt"></div>
+        <div id="sch-proxy-btns-row" class="row-gap">
+          <button id="btn-sch-open-add-proxy" class="btn-soft sm">+ Add Proxy</button>
+          <button id="btn-sch-open-bulk-proxy" class="btn-soft sm">Bulk Add Proxy</button>
+        </div>
       </div>
 
       <div class="row-gap small-mt">
@@ -1010,6 +1065,7 @@
       </div>
       <pre id="crash-log-content" class="log-box" style="max-height:320px;">No errors recorded.</pre>
       <div class="row-gap small-mt">
+        <button id="btn-copy-crash-log" class="btn-soft">Copy Logs</button>
         <button id="btn-clear-crash-log" class="btn-danger">Clear Crash Log</button>
         <button class="btn-gradient" data-close-modal="modal-crash-log">Close</button>
       </div>

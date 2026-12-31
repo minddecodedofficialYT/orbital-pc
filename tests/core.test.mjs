@@ -471,3 +471,59 @@ test('VPN fail-closed, selective Data/Storage clear, settings defaults & CrashLo
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('AutomationRunner error log collector & immediate wiped/failed tab removal', () => {
+  const { AutomationRunner } = require('../src/main/automationRunner');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-runner-test-'));
+  try {
+    const store = new OrbitalStore(tmpDir);
+    const runner = new AutomationRunner(store);
+
+    runner.recordErrorLog('Tab 1 (MyProxy)', 'Proxy exit IP verification failed');
+    runner.recordErrorLog('PreStartCheck', 'All proxies timeout');
+    const errs = runner.getRecentErrorLogs();
+    assert.equal(errs.length, 2);
+    assert.ok(errs[0].includes('[PreStartCheck] All proxies timeout'));
+    assert.ok(errs[1].includes('[Tab 1 (MyProxy)] Proxy exit IP verification failed'));
+
+    const fakeSession = {
+      id: 'ses_1',
+      name: 'Session 1',
+      status: 'RUNNING',
+      mode: 'WORKFLOW',
+      targetUrl: 'https://example.com',
+      startedAtMs: Date.now(),
+      cycles: 1,
+      tabsOpened: 2,
+      scrolls: 0,
+      clicks: 0,
+      refreshes: 0,
+      dataBytes: 0,
+      errors: 1,
+      lastSpacingMs: 4200,
+      slowdownEvents: 1,
+      backoffEvents: 2,
+      spec: { deviceMix: 'MIXED' },
+      statusMessage: 'Running',
+      tabs: [
+        { id: 't1', title: 'Tab 1', status: 'Running' },
+        { id: 't2', title: 'Tab 2', status: 'Running' },
+      ],
+      logs: [],
+    };
+    runner.sessions.set('ses_1', fakeSession);
+    runner.removeTabFromSession(fakeSession, 't1');
+    assert.deepEqual(fakeSession.tabs.map((x) => x.id), ['t2']);
+
+    const snap = runner.getPublicSnapshot();
+    assert.equal(snap.sessions[0].tabs.length, 1);
+    assert.equal(snap.sessions[0].lastSpacingMs, 4200);
+    assert.equal(snap.sessions[0].slowdownEvents, 1);
+    assert.equal(snap.sessions[0].backoffEvents, 2);
+
+    runner.clearRecentErrorLogs();
+    assert.deepEqual(runner.getRecentErrorLogs(), []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
