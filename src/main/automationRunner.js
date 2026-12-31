@@ -958,7 +958,10 @@ class AutomationRunner {
         tabEntry.timezone = region.timezone || '';
         tabEntry.locale = region.locale || '';
         tabEntry.stepLabel = `Verified IP ${verifiedIp} (${verified.countryCode}) · Preparing browser`;
-        const protoScheme = String(proxyCandidate.protocol || 'HTTP').toLowerCase();
+        if (verified.detectedProtocol && verified.detectedProtocol !== proxyCandidate.protocol) {
+          this.store.addOrUpdateProxy({ ...proxyCandidate, protocol: verified.detectedProtocol });
+        }
+        const protoScheme = String(verified.detectedProtocol || proxyCandidate.protocol || 'HTTP').toLowerCase();
         proxyLaunchConfig = {
           server: `${protoScheme === 'https' ? 'https' : (protoScheme === 'socks5' ? 'socks5' : 'http')}://${proxyCandidate.host}:${proxyCandidate.port}`,
           username: verified.username || undefined,

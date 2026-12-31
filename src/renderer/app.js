@@ -952,8 +952,15 @@
       btn.onclick = async () => {
         btn.textContent = 'Testing...';
         btn.disabled = true;
-        const res = await api.testProxy(btn.dataset.pid);
-        showToast(`${res.status}: ${res.message}`);
+        try {
+          const res = await api.testProxy(btn.dataset.pid);
+          showToast(`${res.status}: ${res.message}`);
+        } catch (err) {
+          showToast(`Test error: ${err && err.message ? err.message : err}`);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Test';
+        }
       };
     });
     listEl.querySelectorAll('.btn-del-proxy').forEach((btn) => {

@@ -27,9 +27,39 @@ function buildEffectiveProxyCredentials(proxy, sessionId) {
   return { username, password };
 }
 
-function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 15000) {
+function parseHttpStatusCode(statusLine) {
+  const m = String(statusLine || '').match(/HTTP\/\d(?:\.\d)?\s+(\d{3})/i);
+  return m ? Number(m[1]) : 0;
+}
+
+function getFallbackProtocols(primaryProto) {
+  const upper = String(primaryProto || 'HTTP').toUpperCase();
+  if (upper === 'HTTPS') return ['HTTP', 'SOCKS5'];
+  if (upper === 'HTTP') return ['SOCKS5'];
+  if (upper === 'SOCKS5') return ['HTTP'];
+  return ['HTTP', 'SOCKS5'];
+}
+
+function parseExitIpFromResponse(body) {
+  const raw = String(body || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      const candidate = String((parsed && (parsed.ip || parsed.query || parsed.origin)) || '').trim();
+      if (net.isIP(candidate) !== 0) return candidate;
+    } catch {}
+  }
+  const firstToken = raw.split(/[\s,;]+/)[0].trim();
+  if (net.isIP(firstToken) !== 0) return firstToken;
+  return '';
+}
+
+function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
-    const raw = net.createConnection({ host: proxy.host, port: proxy.port });
+    const cleanHost = String(proxy.host || '').trim();
+    const cleanPort = Number(proxy.port);
+    const raw = net.createConnection({ host: cleanHost, port: cleanPort });
     let settled = false;
     const fail = (err) => {
       if (settled) return;
@@ -62,7 +92,7 @@ function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 1500
           raw.write(pkt);
         };
 
-        raw.on('data', (chunk) => {
+        const onSocksData = (chunk) => {
           buf = Buffer.concat([buf, chunk]);
           if (stage === 'hello' && buf.length >= 2) {
             const ver = buf[0];
@@ -95,66 +125,137 @@ function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 1500
             if (buf[0] !== 0x05 || buf[1] !== 0x00) {
               return fail(new Error(`SOCKS5 CONNECT failed code=${buf[1]}`));
             }
+            const atyp = buf[3];
+            let replyLen = 10;
+            if (atyp === 0x01) replyLen = 10;
+            else if (atyp === 0x03) {
+              if (buf.length < 5) return;
+              replyLen = 7 + buf[4];
+            } else if (atyp === 0x04) {
+              replyLen = 22;
+            }
+            if (buf.length < replyLen) return;
+            const extra = buf.subarray(replyLen);
             settled = true;
-            raw.removeAllListeners('data');
-            raw.removeAllListeners('error');
+            raw.removeListener('data', onSocksData);
+            raw.removeListener('error', fail);
             raw.setTimeout(0);
+            if (extra.length > 0) raw.unshift(extra);
             resolve(raw);
           }
-        });
+        };
+        raw.on('data', onSocksData);
         raw.write(hello);
         return;
       }
 
       const transport = protocol === 'HTTPS'
-        ? tls.connect({ socket: raw, host: proxy.host, servername: proxy.host, rejectUnauthorized: false })
+        ? tls.connect({ socket: raw, host: cleanHost, servername: cleanHost, rejectUnauthorized: false })
         : raw;
+
+      const failTransport = (err) => {
+        if (settled) return;
+        settled = true;
+        try { transport.destroy(); } catch {}
+        try { raw.destroy(); } catch {}
+        reject(err);
+      };
 
       const onTransportReady = () => {
         const authLine = creds.username || creds.password
           ? `Proxy-Authorization: Basic ${Buffer.from(`${creds.username}:${creds.password}`).toString('base64')}\r\n`
           : '';
-        let respBuf = '';
+        let respBuf = Buffer.alloc(0);
         const onData = (chunk) => {
-          respBuf += chunk.toString('latin1');
+          respBuf = Buffer.concat([respBuf, chunk]);
           const endIdx = respBuf.indexOf('\r\n\r\n');
-          if (endIdx < 0) return;
+          if (endIdx < 0) {
+            if (respBuf.length > 16384) failTransport(new Error('CONNECT response too large'));
+            return;
+          }
           transport.removeListener('data', onData);
-          const statusLine = respBuf.slice(0, respBuf.indexOf('\r\n'));
-          const code = Number(statusLine.split(' ')[1] || 0);
-          if (code === 407) return fail(new Error('HTTP 407 Proxy Auth Failed'));
-          if (code < 200 || code >= 300) return fail(new Error(`CONNECT failed: ${statusLine}`));
+          const headerText = respBuf.subarray(0, endIdx).toString('latin1');
+          const extra = respBuf.subarray(endIdx + 4);
+          const crlfIdx = headerText.indexOf('\r\n');
+          const statusLine = crlfIdx >= 0 ? headerText.slice(0, crlfIdx) : headerText;
+          const code = parseHttpStatusCode(statusLine);
+          if (code === 407) return failTransport(new Error('HTTP 407 Proxy Auth Failed'));
+          if (code < 200 || code >= 300) return failTransport(new Error(`CONNECT failed: ${statusLine}`));
           settled = true;
-          transport.removeAllListeners('error');
+          transport.removeListener('error', failTransport);
           transport.setTimeout(0);
+          if (extra.length > 0) transport.unshift(extra);
           resolve(transport);
         };
-        transport.on('error', fail);
+        transport.on('error', failTransport);
         transport.on('data', onData);
         transport.write(
           `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n${authLine}Proxy-Connection: keep-alive\r\n\r\n`,
         );
       };
 
-      if (protocol === 'HTTPS') transport.once('secureConnect', onTransportReady);
-      else onTransportReady();
+      if (protocol === 'HTTPS') {
+        transport.on('error', failTransport);
+        transport.once('secureConnect', onTransportReady);
+      } else {
+        onTransportReady();
+      }
     });
   });
 }
 
-async function httpsGetViaProxy(proxy, urlStr, creds, timeoutMs = 15000) {
+async function httpsGetViaProxy(proxy, urlStr, creds, timeoutMs = 20000) {
   const u = new URL(urlStr);
   const port = Number(u.port) || 443;
   const tunnel = await openTunnelSocket(proxy, u.hostname, port, creds, timeoutMs);
+
+  // CRITICAL: Wrap the connected proxy tunnel in TLS before handing it to https.get!
+  // Passing a raw net.Socket directly via createConnection causes Node https.get to send
+  // plaintext HTTP onto port 443 (triggering Cloudflare/origin HTTP 400).
+  const tlsSocket = await new Promise((resolve, reject) => {
+    let settled = false;
+    const sock = tls.connect({
+      socket: tunnel,
+      servername: u.hostname,
+      rejectUnauthorized: true,
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { sock.destroy(); } catch {}
+      try { tunnel.destroy(); } catch {}
+      reject(new Error(`TLS handshake timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
+    sock.once('secureConnect', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(sock);
+    });
+    sock.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { tunnel.destroy(); } catch {}
+      reject(err);
+    });
+  });
+
   return new Promise((resolve, reject) => {
     const req = https.get(
       {
         host: u.hostname,
         port,
         path: u.pathname + u.search,
-        createConnection: () => tunnel,
+        createConnection: () => tlsSocket,
         servername: u.hostname,
-        headers: { 'User-Agent': 'curl/8.5.0', Accept: 'application/json', Connection: 'close' },
+        agent: false,
+        headers: {
+          Host: u.host,
+          'User-Agent': 'curl/8.5.0',
+          Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+          Connection: 'close',
+        },
         timeout: timeoutMs,
       },
       (res) => {
@@ -164,73 +265,203 @@ async function httpsGetViaProxy(proxy, urlStr, creds, timeoutMs = 15000) {
         res.on('end', () => resolve({ status: res.statusCode, body: data }));
       },
     );
-    req.on('error', reject);
+    req.on('error', (err) => {
+      try { tlsSocket.destroy(); } catch {}
+      reject(err);
+    });
     req.on('timeout', () => {
       req.destroy(new Error('HTTP read timeout'));
     });
   });
 }
 
+function classifyProxyError(err) {
+  const msg = String(err && err.message ? err.message : err);
+  const lower = msg.toLowerCase();
+  const status = msg.includes('407') || lower.includes('auth')
+    ? 'AUTH_FAILED'
+    : lower.includes('timeout')
+      ? 'TIMEOUT'
+      : lower.includes('econnrefused')
+        ? 'CONNECTION_REFUSED'
+        : 'PROTOCOL_ERROR';
+  return { status, message: msg.slice(0, 140) };
+}
+
+const IP_PROBE_URLS = [
+  'https://api.ipify.org?format=json',
+  'https://checkip.amazonaws.com/',
+  'https://icanhazip.com/',
+];
+
+async function testWithProtocol(proxy, proto, creds, started) {
+  const probeProxy = { ...proxy, protocol: proto };
+  let lastErr = null;
+  for (const probeUrl of IP_PROBE_URLS) {
+    try {
+      const res = await httpsGetViaProxy(probeProxy, probeUrl, creds, 20000);
+      const latencyMs = Math.max(1, Date.now() - started);
+      if (res.status >= 200 && res.status < 300) {
+        const exitIp = parseExitIpFromResponse(res.body);
+        if (exitIp) {
+          return {
+            status: 'REACHABLE',
+            latencyMs,
+            exitIp,
+            message: `Tunnel OK (${exitIp} · ${latencyMs}ms)`,
+          };
+        }
+      }
+      lastErr = new Error(`Unexpected status ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+      const cls = classifyProxyError(err);
+      // If TCP/TLS/CONNECT/Auth failed before reaching any endpoint, no need to repeat other IP URLs on this protocol
+      if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED' || String(err.message || '').includes('CONNECT failed')) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr || new Error('Unable to resolve exit IP');
+}
+
 async function testProxyProfile(proxy, sessionSalt = '') {
   const started = Date.now();
   const creds = buildEffectiveProxyCredentials(proxy, sessionSalt || `t_${Date.now().toString(36)}`);
+  const primaryProto = String(proxy.protocol || 'HTTP').toUpperCase();
+  let primaryResult;
   try {
-    const res = await httpsGetViaProxy(proxy, 'https://api.ipify.org?format=json', creds, 15000);
-    const latencyMs = Math.max(1, Date.now() - started);
-    if (res.status >= 200 && res.status < 300) {
-      const parsed = JSON.parse(res.body);
-      if (parsed && parsed.ip) {
+    primaryResult = await testWithProtocol(proxy, primaryProto, creds, started);
+    return primaryResult;
+  } catch (err) {
+    const cls = classifyProxyError(err);
+    primaryResult = { status: cls.status, latencyMs: null, exitIp: '', message: cls.message };
+    if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED') {
+      return primaryResult;
+    }
+  }
+
+  for (const fbProto of getFallbackProtocols(primaryProto)) {
+    try {
+      const fb = await testWithProtocol(proxy, fbProto, creds, started);
+      if (fb && fb.status === 'REACHABLE') {
         return {
-          status: 'REACHABLE',
-          latencyMs,
-          exitIp: String(parsed.ip).trim(),
-          message: `Tunnel OK (${parsed.ip} · ${latencyMs}ms)`,
+          ...fb,
+          detectedProtocol: fbProto,
+          message: `${fb.message} (auto ${fbProto})`,
         };
       }
-    }
-    return { status: 'PROTOCOL_ERROR', latencyMs: null, exitIp: '', message: `Unexpected status ${res.status}` };
-  } catch (err) {
-    const msg = String(err && err.message ? err.message : err);
-    const status = msg.includes('407') || msg.toLowerCase().includes('auth')
-      ? 'AUTH_FAILED'
-      : msg.toLowerCase().includes('timeout')
-        ? 'TIMEOUT'
-        : msg.toLowerCase().includes('econnrefused')
-          ? 'CONNECTION_REFUSED'
-          : 'PROTOCOL_ERROR';
-    return { status, latencyMs: null, exitIp: '', message: msg.slice(0, 140) };
+    } catch {}
   }
+
+  return primaryResult;
 }
 
-async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 18000) {
+async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {
   const creds = buildEffectiveProxyCredentials(proxy, sessionId);
-  const res = await httpsGetViaProxy(proxy, 'https://ipwho.is/', creds, timeoutMs);
-  if (res.status < 200 || res.status >= 300) {
-    throw new Error(`IP verify HTTP ${res.status}`);
+  const primaryProto = String(proxy.protocol || 'HTTP').toUpperCase();
+  const tryProtos = [primaryProto, ...getFallbackProtocols(primaryProto)];
+  let lastError = null;
+
+  for (const proto of tryProtos) {
+    const probeProxy = { ...proxy, protocol: proto };
+    try {
+      // 1. Primary Geo+IP endpoint (ipwho.is), fallback to ipapi.co, then ipify + proxy.country catalog
+      let info = null;
+      try {
+        const res = await httpsGetViaProxy(probeProxy, 'https://ipwho.is/', creds, timeoutMs);
+        if (res.status >= 200 && res.status < 300) {
+          const j = JSON.parse(res.body);
+          if (j && j.ip && j.success !== false) {
+            info = {
+              ip: j.ip,
+              cc: j.country_code,
+              city: j.city,
+              tz: j.timezone && j.timezone.id,
+              lat: j.latitude,
+              lon: j.longitude,
+            };
+          }
+        }
+      } catch (e1) {
+        lastError = e1;
+        if (classifyProxyError(e1).status === 'AUTH_FAILED' || classifyProxyError(e1).status === 'CONNECTION_REFUSED') {
+          throw e1;
+        }
+      }
+
+      if (!info) {
+        try {
+          const res2 = await httpsGetViaProxy(probeProxy, 'https://ipapi.co/json/', creds, timeoutMs);
+          if (res2.status >= 200 && res2.status < 300) {
+            const j2 = JSON.parse(res2.body);
+            if (j2 && j2.ip && !j2.error) {
+              info = {
+                ip: j2.ip,
+                cc: j2.country_code,
+                city: j2.city,
+                tz: j2.timezone,
+                lat: j2.latitude,
+                lon: j2.longitude,
+              };
+            }
+          }
+        } catch (e2) {
+          lastError = e2;
+        }
+      }
+
+      if (!info) {
+        for (const ipUrl of IP_PROBE_URLS) {
+          try {
+            const res3 = await httpsGetViaProxy(probeProxy, ipUrl, creds, timeoutMs);
+            if (res3.status >= 200 && res3.status < 300) {
+              const rawIp = parseExitIpFromResponse(res3.body);
+              if (rawIp) {
+                info = { ip: rawIp, cc: proxy.country || 'US' };
+                break;
+              }
+            }
+          } catch (e3) {
+            lastError = e3;
+          }
+        }
+      }
+
+      if (!info || !info.ip) {
+        throw lastError || new Error('Failed to resolve exit IP');
+      }
+
+      const exitIp = String(info.ip).trim();
+      if (isPrivateOrLocalIp(exitIp)) {
+        throw new Error(`Rejected private or local exit IP: ${exitIp}`);
+      }
+      const cc = String(info.cc || proxy.country || 'US').toUpperCase();
+      const reg = REGION_CATALOG[cc] || REGION_CATALOG.US;
+      const latNum = Number(info.lat);
+      const lonNum = Number(info.lon);
+      return {
+        exitIp,
+        countryCode: cc,
+        city: String(info.city || proxy.city || ''),
+        timezone: info.tz ? String(info.tz) : reg.timezone,
+        locale: reg.locale,
+        lat: Number.isFinite(latNum) && info.lat !== null && info.lat !== '' ? latNum : reg.lat,
+        lon: Number.isFinite(lonNum) && info.lon !== null && info.lon !== '' ? lonNum : reg.lon,
+        username: creds.username,
+        password: creds.password,
+        detectedProtocol: proto !== primaryProto ? proto : undefined,
+      };
+    } catch (err) {
+      lastError = err;
+      const cls = classifyProxyError(err);
+      if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED' || String(err.message || '').includes('Rejected private')) {
+        throw err;
+      }
+    }
   }
-  const info = JSON.parse(res.body);
-  if (!info || !info.ip || info.success === false) {
-    throw new Error(info && info.message ? info.message : 'Failed to resolve exit IP');
-  }
-  const exitIp = String(info.ip).trim();
-  if (isPrivateOrLocalIp(exitIp)) {
-    throw new Error(`Rejected private or local exit IP: ${exitIp}`);
-  }
-  const cc = String(info.country_code || proxy.country || 'US').toUpperCase();
-  const reg = REGION_CATALOG[cc] || REGION_CATALOG.US;
-  const latNum = Number(info.latitude);
-  const lonNum = Number(info.longitude);
-  return {
-    exitIp,
-    countryCode: cc,
-    city: String(info.city || proxy.city || ''),
-    timezone: (info.timezone && info.timezone.id) ? String(info.timezone.id) : reg.timezone,
-    locale: reg.locale,
-    lat: Number.isFinite(latNum) && info.latitude !== null && info.latitude !== '' ? latNum : reg.lat,
-    lon: Number.isFinite(lonNum) && info.longitude !== null && info.longitude !== '' ? lonNum : reg.lon,
-    username: creds.username,
-    password: creds.password,
-  };
+
+  throw lastError || new Error('Failed to verify exit IP');
 }
 
 function isBlockedExfiltrationUrl(urlStr, isProxyMode = false) {
@@ -447,6 +678,9 @@ module.exports = {
   SERVER_FREE_PROXY_URL,
   buildRotatingUsername,
   buildEffectiveProxyCredentials,
+  httpsGetViaProxy,
+  parseExitIpFromResponse,
+  getFallbackProtocols,
   testProxyProfile,
   verifyExitIpAndRegion,
   checkCandidatesWithRetry,

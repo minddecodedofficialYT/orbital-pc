@@ -273,11 +273,15 @@ app.whenReady().then(() => {
     const result = await testProxyProfile(proxy);
     store.addOrUpdateProxy({
       ...proxy,
+      protocol: result.detectedProtocol || proxy.protocol,
       lastTestStatus: result.status,
       lastLatencyMs: result.latencyMs,
       lastExitIp: result.exitIp || proxy.lastExitIp,
       lastTestedAtMs: Date.now(),
     });
+    if (result.status !== 'REACHABLE' && runner) {
+      runner.recordErrorLog(`ProxyTest (${proxy.profileName})`, `${result.status}: ${result.message}`);
+    }
     broadcastState();
     return result;
   });
@@ -350,8 +354,10 @@ app.whenReady().then(() => {
       await Promise.all(batch.map(async (proxy) => {
         const result = await testProxyProfile(proxy);
         if (result.status === 'REACHABLE') reachable += 1;
+        else if (runner) runner.recordErrorLog(`ProxyTest (${proxy.profileName})`, `${result.status}: ${result.message}`);
         store.addOrUpdateProxy({
           ...proxy,
+          protocol: result.detectedProtocol || proxy.protocol,
           lastTestStatus: result.status,
           lastLatencyMs: result.latencyMs,
           lastExitIp: result.exitIp || proxy.lastExitIp,

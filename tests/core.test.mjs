@@ -527,3 +527,52 @@ test('AutomationRunner error log collector & immediate wiped/failed tab removal'
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('proxyEngine parses JSON/text IPs, picks fallback protocols, and sends TLS ClientHello inside CONNECT tunnel (fixes HTTP 400)', async () => {
+  const net = require('net');
+  const { httpsGetViaProxy, parseExitIpFromResponse, getFallbackProtocols } = require('../src/main/proxyEngine');
+
+  assert.equal(parseExitIpFromResponse('{"ip":"104.28.14.9"}'), '104.28.14.9');
+  assert.equal(parseExitIpFromResponse('203.0.113.45\n'), '203.0.113.45');
+  assert.equal(parseExitIpFromResponse('<html>400 Bad Request</html>'), '');
+  assert.deepEqual(getFallbackProtocols('HTTPS'), ['HTTP', 'SOCKS5']);
+  assert.deepEqual(getFallbackProtocols('HTTP'), ['SOCKS5']);
+  assert.deepEqual(getFallbackProtocols('SOCKS5'), ['HTTP']);
+
+  let sawConnect = false;
+  let firstTunnelByte = null;
+  const server = net.createServer((sock) => {
+    let stage = 'connect';
+    sock.on('data', (chunk) => {
+      if (stage === 'connect') {
+        const text = chunk.toString('latin1');
+        if (text.startsWith('CONNECT ') && text.includes('\r\n\r\n')) {
+          sawConnect = true;
+          stage = 'tls';
+          sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        }
+      } else if (stage === 'tls') {
+        firstTunnelByte = chunk[0];
+        sock.destroy();
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    await assert.rejects(
+      httpsGetViaProxy(
+        { host: '127.0.0.1', port, protocol: 'HTTP' },
+        'https://api.ipify.org?format=json',
+        { username: '', password: '' },
+        4000,
+      ),
+    );
+    assert.equal(sawConnect, true);
+    // TLS record header starts with ContentType = 0x16 (Handshake ClientHello), NOT 'G' (0x47 plaintext GET)
+    assert.equal(firstTunnelByte, 0x16);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
