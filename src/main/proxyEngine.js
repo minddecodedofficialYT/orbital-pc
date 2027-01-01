@@ -586,6 +586,7 @@ function formatVerifyFailureReason(err, endpointChain = 'ipwho.is -> api.ipify.o
 }
 
 async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {
+  const verifyStartedAt = Date.now();
   const creds = buildEffectiveProxyCredentials(proxy, sessionId);
   const primaryProto = String(proxy.protocol || 'HTTP').toUpperCase();
   const tryProtos = [primaryProto, ...getFallbackProtocols(primaryProto)];
@@ -719,6 +720,7 @@ async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {
         username: creds.username,
         password: creds.password,
         verifyEndpoint: usedEndpoint || 'ipwho.is',
+        verifyMs: Math.max(1, Date.now() - verifyStartedAt),
         detectedProtocol: proto !== primaryProto ? proto : undefined,
       };
     } catch (err) {

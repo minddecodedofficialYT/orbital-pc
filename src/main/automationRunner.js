@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const { WORKFLOW_PRESETS, DEVICE_PRESETS, REGION_CATALOG, pickPresetForTab, resolveScreenGeometry, isPrivateOrLocalIp, alignPresetToEngineVersion } = require('../shared/presets');
 const { normalizeSiteDomain, normalizeLinkEntries } = require('./storage');
 const { detectAvailableBrowser } = require('./browserFinder');
-const { verifyExitIpAndRegion, buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl } = require('./proxyEngine');
+const { verifyExitIpAndRegion, testProxyProfile, buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl } = require('./proxyEngine');
 const { startLocalProxyRelay } = require('./localProxyRelay');
 const { buildContextStealthScript } = require('./fingerprintEngine');
 const { performOrganicEntry, OrganicNoRepeatGuard, DAY_NIGHT_HOURLY_WEIGHTS } = require('./organicEngine');
@@ -893,6 +893,7 @@ class AutomationRunner {
       currentUrl: targetUrl,
       lastVerifyAtMs: 0,
       verifyEndpoint: '',
+      verifyMs: 0,
       verifyPath: proxyCandidate ? 'Pending proxy check' : 'DIRECT',
       verifyError: '',
       stepLabel: proxyCandidate ? 'Verifying proxy exit IP before loading target page...' : 'Launching isolated browser profile...',
@@ -947,12 +948,39 @@ class AutomationRunner {
           }
         }
         if (!verified) {
+          // Part B #3: If initial verify attempts fail, run proxy test once; if proxy test passes,
+          // retry the native proxy check once with a fresh session id before blocking the tab.
+          try {
+            const probe = await testProxyProfile(proxyCandidate);
+            if (probe && probe.status === 'REACHABLE') {
+              const freshRetryId = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+              this.pushSessionLog(session, `Tab ${tabIndex + 1}: proxy test passed (${probe.latencyMs || '?'}ms), retrying verify once with fresh session`);
+              const freshRes = await verifyExitIpAndRegion(proxyCandidate, freshRetryId);
+              const freshRemMs = this.store.getIpCooldownRemainingMs(freshRes.exitIp, targetUrl);
+              if (!isPrivateOrLocalIp(freshRes.exitIp) &&
+                  !this.isExitIpActiveInOtherTab(session, freshRes.exitIp, tabEntry.id) &&
+                  freshRemMs <= 0) {
+                verified = freshRes;
+              } else if (freshRemMs > 0) {
+                lastVerifyFailure = `Exit IP ${freshRes.exitIp} in 24h cooldown for ${normalizeSiteDomain(targetUrl)}`;
+              }
+            } else if (probe && probe.message) {
+              lastVerifyFailure = `${lastVerifyFailure ? `${lastVerifyFailure} · ` : ''}Proxy test: ${probe.message}`;
+            }
+          } catch (freshErr) {
+            if (freshErr && freshErr.message) {
+              lastVerifyFailure = String(freshErr.message);
+            }
+          }
+        }
+        if (!verified) {
           const finalReason = lastVerifyFailure || 'Exit IP verify failed: no reachable IP returned';
           this.store.markProxyFailedOnSite(proxyCandidate.id, targetUrl);
           tabEntry.status = 'Proxy Verify Failed';
           tabEntry.exitIp = 'Blocked (Fail-Closed)';
           tabEntry.ipState = 'FAILED';
           tabEntry.verifyEndpoint = 'ipwho.is -> api.ipify.org -> ipapi.co';
+          tabEntry.verifyMs = 0;
           tabEntry.verifyPath = 'Native verify failed';
           tabEntry.verifyError = finalReason;
           tabEntry.stepLabel = finalReason;
@@ -974,12 +1002,13 @@ class AutomationRunner {
         tabEntry.exitIp = verifiedIp;
         tabEntry.ipState = 'VERIFIED';
         tabEntry.verifyEndpoint = verified.verifyEndpoint || 'ipwho.is';
+        tabEntry.verifyMs = Number(verified.verifyMs || 0);
         tabEntry.verifyPath = 'Verified via native proxy check';
         tabEntry.verifyError = '';
         tabEntry.country = verified.countryCode;
         tabEntry.timezone = region.timezone || '';
         tabEntry.locale = region.locale || '';
-        tabEntry.stepLabel = `Verified IP ${verifiedIp} (${verified.countryCode}) · Preparing browser`;
+        tabEntry.stepLabel = `Verified IP ${verifiedIp} (${verified.countryCode}) via ${tabEntry.verifyEndpoint} (${tabEntry.verifyMs}ms)`;
         if (verified.detectedProtocol && verified.detectedProtocol !== proxyCandidate.protocol) {
           this.store.addOrUpdateProxy({ ...proxyCandidate, protocol: verified.detectedProtocol });
         }
@@ -1004,7 +1033,7 @@ class AutomationRunner {
         }
         // Mark exit IP used on this website for 24h cooldown rule
         this.store.markIpUsed(verifiedIp, targetUrl);
-        this.pushSessionLog(session, `Tab ${tabIndex + 1}: verified IP ${verifiedIp} (${verified.countryCode} · ${region.timezone})`);
+        this.pushSessionLog(session, `Tab ${tabIndex + 1}: verified IP ${verifiedIp} (${verified.countryCode} · ${region.timezone}) via ${tabEntry.verifyEndpoint} in ${tabEntry.verifyMs}ms`);
       } else {
         tabEntry.country = 'DIRECT';
       }

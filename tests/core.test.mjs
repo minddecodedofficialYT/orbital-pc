@@ -811,3 +811,14 @@ test('formatVerifyFailureReason surfaces exact auth, timeout, and endpoint fallb
   const unreachableMsg = formatVerifyFailureReason(null, 'ipwho.is -> api.ipify.org -> ipapi.co', []);
   assert.ok(unreachableMsg.includes('ipwho.is -> api.ipify.org -> ipapi.co unreachable'), unreachableMsg);
 });
+
+test('isBlockedExfiltrationUrl allows public CSS/JS/img/font subresources while blocking local exfiltration', () => {
+  const { isBlockedExfiltrationUrl } = require('../src/main/proxyEngine');
+  assert.equal(isBlockedExfiltrationUrl('https://quickshortlink.xyz/assets/css/app.css?v=20261222f', true), false);
+  assert.equal(isBlockedExfiltrationUrl('https://videonext.in/_next/static/chunks/main.js', true), false);
+  assert.equal(isBlockedExfiltrationUrl('https://videonext.in/brand/filenext-logo.svg', true), false);
+  assert.equal(isBlockedExfiltrationUrl('https://cdn.example.com/font.woff2', true), false);
+  assert.equal(isBlockedExfiltrationUrl('http://127.0.0.1:8080/secret', true), true);
+  assert.equal(isBlockedExfiltrationUrl('http://169.254.169.254/latest/meta-data/', true), true);
+  assert.equal(isBlockedExfiltrationUrl('file:///etc/passwd', true), true);
+});
