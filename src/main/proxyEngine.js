@@ -55,10 +55,51 @@ function parseExitIpFromResponse(body) {
   return '';
 }
 
-function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 20000) {
+function tlsConnectOptions(rawSocket, targetHost, rejectUnauthorized = false) {
+  const cleanHost = String(targetHost || '').trim();
+  const opts = {
+    socket: rawSocket,
+    rejectUnauthorized,
+  };
+  // Node.js throws ERR_INVALID_ARG_VALUE if servername is an IP literal!
+  if (cleanHost && net.isIP(cleanHost) === 0) {
+    opts.servername = cleanHost;
+  }
+  return opts;
+}
+
+function withHardTimeout(promise, ms, label = 'Proxy operation timed out') {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`${label} (${ms}ms)`));
+    }, ms);
+    Promise.resolve(promise).then(
+      (v) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 10000) {
   return new Promise((resolve, reject) => {
     const cleanHost = String(proxy.host || '').trim();
     const cleanPort = Number(proxy.port);
+    if (!cleanHost || !Number.isInteger(cleanPort) || cleanPort < 1 || cleanPort > 65535) {
+      return reject(new Error('Invalid proxy host or port'));
+    }
     const raw = net.createConnection({ host: cleanHost, port: cleanPort });
     let settled = false;
     const fail = (err) => {
@@ -72,133 +113,150 @@ function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 2000
 
     const protocol = String(proxy.protocol || 'HTTP').toUpperCase();
     raw.once('connect', () => {
-      if (protocol === 'SOCKS5') {
-        const hasCreds = Boolean(creds.username || creds.password);
-        const hello = hasCreds ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]);
-        let stage = 'hello';
-        let buf = Buffer.alloc(0);
+      try {
+        if (protocol === 'SOCKS5') {
+          const hasCreds = Boolean(creds.username || creds.password);
+          const hello = hasCreds ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]);
+          let stage = 'hello';
+          let buf = Buffer.alloc(0);
 
-        const sendConnect = () => {
-          const hostBuf = Buffer.from(targetHost, 'utf8');
-          const pkt = Buffer.alloc(7 + hostBuf.length);
-          pkt[0] = 0x05;
-          pkt[1] = 0x01;
-          pkt[2] = 0x00;
-          pkt[3] = 0x03; // ATYP = DOMAINNAME (remote DNS)
-          pkt[4] = hostBuf.length;
-          hostBuf.copy(pkt, 5);
-          pkt.writeUInt16BE(targetPort, 5 + hostBuf.length);
-          stage = 'connect';
-          raw.write(pkt);
-        };
+          const sendConnect = () => {
+            const hostBuf = Buffer.from(targetHost, 'utf8');
+            const pkt = Buffer.alloc(7 + hostBuf.length);
+            pkt[0] = 0x05;
+            pkt[1] = 0x01;
+            pkt[2] = 0x00;
+            pkt[3] = 0x03; // ATYP = DOMAINNAME (remote DNS)
+            pkt[4] = hostBuf.length;
+            hostBuf.copy(pkt, 5);
+            pkt.writeUInt16BE(targetPort, 5 + hostBuf.length);
+            stage = 'connect';
+            raw.write(pkt);
+          };
 
-        const onSocksData = (chunk) => {
-          buf = Buffer.concat([buf, chunk]);
-          if (stage === 'hello' && buf.length >= 2) {
-            const ver = buf[0];
-            const method = buf[1];
-            buf = buf.subarray(2);
-            if (ver !== 0x05) return fail(new Error('Invalid SOCKS5 greeting'));
-            if (method === 0x00) return sendConnect();
-            if (method === 0x02) {
-              const u = Buffer.from(creds.username || '', 'utf8');
-              const p = Buffer.from(creds.password || '', 'utf8');
-              const auth = Buffer.alloc(3 + u.length + p.length);
-              auth[0] = 0x01;
-              auth[1] = u.length;
-              u.copy(auth, 2);
-              auth[2 + u.length] = p.length;
-              p.copy(auth, 3 + u.length);
-              stage = 'auth';
-              raw.write(auth);
-              return;
+          const onSocksData = (chunk) => {
+            try {
+              buf = Buffer.concat([buf, chunk]);
+              if (stage === 'hello' && buf.length >= 2) {
+                const ver = buf[0];
+                const method = buf[1];
+                buf = buf.subarray(2);
+                if (ver !== 0x05) return fail(new Error('Invalid SOCKS5 greeting'));
+                if (method === 0x00) return sendConnect();
+                if (method === 0x02) {
+                  const u = Buffer.from(creds.username || '', 'utf8');
+                  const p = Buffer.from(creds.password || '', 'utf8');
+                  const auth = Buffer.alloc(3 + u.length + p.length);
+                  auth[0] = 0x01;
+                  auth[1] = u.length;
+                  u.copy(auth, 2);
+                  auth[2 + u.length] = p.length;
+                  p.copy(auth, 3 + u.length);
+                  stage = 'auth';
+                  raw.write(auth);
+                  return;
+                }
+                return fail(new Error('SOCKS5 auth method rejected'));
+              }
+              if (stage === 'auth' && buf.length >= 2) {
+                const ok = buf[1] === 0x00;
+                buf = buf.subarray(2);
+                if (!ok) return fail(new Error('SOCKS5 authentication failed'));
+                return sendConnect();
+              }
+              if (stage === 'connect' && buf.length >= 4) {
+                if (buf[0] !== 0x05 || buf[1] !== 0x00) {
+                  return fail(new Error(`SOCKS5 CONNECT failed code=${buf[1]}`));
+                }
+                const atyp = buf[3];
+                let replyLen = 10;
+                if (atyp === 0x01) replyLen = 10;
+                else if (atyp === 0x03) {
+                  if (buf.length < 5) return;
+                  replyLen = 7 + buf[4];
+                } else if (atyp === 0x04) {
+                  replyLen = 22;
+                }
+                if (buf.length < replyLen) return;
+                const extra = buf.subarray(replyLen);
+                settled = true;
+                raw.removeListener('data', onSocksData);
+                raw.removeListener('error', fail);
+                raw.setTimeout(0);
+                if (extra.length > 0) raw.unshift(extra);
+                resolve(raw);
+              }
+            } catch (e) {
+              fail(e);
             }
-            return fail(new Error('SOCKS5 auth method rejected'));
-          }
-          if (stage === 'auth' && buf.length >= 2) {
-            const ok = buf[1] === 0x00;
-            buf = buf.subarray(2);
-            if (!ok) return fail(new Error('SOCKS5 authentication failed'));
-            return sendConnect();
-          }
-          if (stage === 'connect' && buf.length >= 4) {
-            if (buf[0] !== 0x05 || buf[1] !== 0x00) {
-              return fail(new Error(`SOCKS5 CONNECT failed code=${buf[1]}`));
-            }
-            const atyp = buf[3];
-            let replyLen = 10;
-            if (atyp === 0x01) replyLen = 10;
-            else if (atyp === 0x03) {
-              if (buf.length < 5) return;
-              replyLen = 7 + buf[4];
-            } else if (atyp === 0x04) {
-              replyLen = 22;
-            }
-            if (buf.length < replyLen) return;
-            const extra = buf.subarray(replyLen);
-            settled = true;
-            raw.removeListener('data', onSocksData);
-            raw.removeListener('error', fail);
-            raw.setTimeout(0);
-            if (extra.length > 0) raw.unshift(extra);
-            resolve(raw);
-          }
-        };
-        raw.on('data', onSocksData);
-        raw.write(hello);
-        return;
-      }
+          };
+          raw.on('data', onSocksData);
+          raw.write(hello);
+          return;
+        }
 
-      const transport = protocol === 'HTTPS'
-        ? tls.connect({ socket: raw, host: cleanHost, servername: cleanHost, rejectUnauthorized: false })
-        : raw;
+        const transport = protocol === 'HTTPS'
+          ? tls.connect({ ...tlsConnectOptions(raw, cleanHost, false), host: cleanHost })
+          : raw;
 
-      const failTransport = (err) => {
-        if (settled) return;
-        settled = true;
-        try { transport.destroy(); } catch {}
-        try { raw.destroy(); } catch {}
-        reject(err);
-      };
-
-      const onTransportReady = () => {
-        const authLine = creds.username || creds.password
-          ? `Proxy-Authorization: Basic ${Buffer.from(`${creds.username}:${creds.password}`).toString('base64')}\r\n`
-          : '';
-        let respBuf = Buffer.alloc(0);
-        const onData = (chunk) => {
-          respBuf = Buffer.concat([respBuf, chunk]);
-          const endIdx = respBuf.indexOf('\r\n\r\n');
-          if (endIdx < 0) {
-            if (respBuf.length > 16384) failTransport(new Error('CONNECT response too large'));
-            return;
-          }
-          transport.removeListener('data', onData);
-          const headerText = respBuf.subarray(0, endIdx).toString('latin1');
-          const extra = respBuf.subarray(endIdx + 4);
-          const crlfIdx = headerText.indexOf('\r\n');
-          const statusLine = crlfIdx >= 0 ? headerText.slice(0, crlfIdx) : headerText;
-          const code = parseHttpStatusCode(statusLine);
-          if (code === 407) return failTransport(new Error('HTTP 407 Proxy Auth Failed'));
-          if (code < 200 || code >= 300) return failTransport(new Error(`CONNECT failed: ${statusLine}`));
+        const failTransport = (err) => {
+          if (settled) return;
           settled = true;
-          transport.removeListener('error', failTransport);
-          transport.setTimeout(0);
-          if (extra.length > 0) transport.unshift(extra);
-          resolve(transport);
+          try { transport.destroy(); } catch {}
+          try { raw.destroy(); } catch {}
+          reject(err);
         };
-        transport.on('error', failTransport);
-        transport.on('data', onData);
-        transport.write(
-          `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n${authLine}Proxy-Connection: keep-alive\r\n\r\n`,
-        );
-      };
 
-      if (protocol === 'HTTPS') {
-        transport.on('error', failTransport);
-        transport.once('secureConnect', onTransportReady);
-      } else {
-        onTransportReady();
+        const onTransportReady = () => {
+          try {
+            const authLine = creds.username || creds.password
+              ? `Proxy-Authorization: Basic ${Buffer.from(`${creds.username}:${creds.password}`).toString('base64')}\r\n`
+              : '';
+            let respBuf = Buffer.alloc(0);
+            const onData = (chunk) => {
+              try {
+                respBuf = Buffer.concat([respBuf, chunk]);
+                const endIdx = respBuf.indexOf('\r\n\r\n');
+                if (endIdx < 0) {
+                  if (respBuf.length > 16384) failTransport(new Error('CONNECT response too large'));
+                  return;
+                }
+                transport.removeListener('data', onData);
+                const headerText = respBuf.subarray(0, endIdx).toString('latin1');
+                const extra = respBuf.subarray(endIdx + 4);
+                const crlfIdx = headerText.indexOf('\r\n');
+                const statusLine = crlfIdx >= 0 ? headerText.slice(0, crlfIdx) : headerText;
+                const code = parseHttpStatusCode(statusLine);
+                if (code === 407) return failTransport(new Error('HTTP 407 Proxy Auth Failed'));
+                if (code < 200 || code >= 300) return failTransport(new Error(`CONNECT failed: ${statusLine}`));
+                settled = true;
+                transport.removeListener('error', failTransport);
+                transport.setTimeout(0);
+                if (extra.length > 0) transport.unshift(extra);
+                resolve(transport);
+              } catch (e) {
+                failTransport(e);
+              }
+            };
+            transport.on('error', failTransport);
+            transport.on('data', onData);
+            transport.write(
+              `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n${authLine}Proxy-Connection: keep-alive\r\n\r\n`,
+            );
+          } catch (e) {
+            failTransport(e);
+          }
+        };
+
+        if (protocol === 'HTTPS') {
+          transport.setTimeout(timeoutMs, () => failTransport(new Error(`HTTPS proxy TLS timeout after ${timeoutMs}ms`)));
+          transport.on('error', failTransport);
+          transport.once('secureConnect', onTransportReady);
+        } else {
+          onTransportReady();
+        }
+      } catch (e) {
+        fail(e);
       }
     });
   });
@@ -296,53 +354,51 @@ const IP_PROBE_URLS = [
 
 async function testWithProtocol(proxy, proto, creds, started) {
   const probeProxy = { ...proxy, protocol: proto };
-  let lastErr = null;
-  for (const probeUrl of IP_PROBE_URLS) {
-    try {
-      const res = await httpsGetViaProxy(probeProxy, probeUrl, creds, 20000);
-      const latencyMs = Math.max(1, Date.now() - started);
-      if (res.status >= 200 && res.status < 300) {
-        const exitIp = parseExitIpFromResponse(res.body);
-        if (exitIp) {
-          let detectedCountry = String(proxy.country || '').trim().toUpperCase();
-          let detectedCity = String(proxy.city || '').trim();
-          // Best-effort quick Country + City lookup via the verified proxy tunnel
-          for (const geoUrl of ['https://ipwho.is/', 'https://ipapi.co/json/']) {
-            try {
-              const gRes = await httpsGetViaProxy(probeProxy, geoUrl, creds, 8000);
-              if (gRes.status >= 200 && gRes.status < 300) {
-                const gj = JSON.parse(gRes.body);
-                const cc = String((gj && (gj.country_code || gj.countryCode)) || '').trim().toUpperCase();
-                if (cc && cc.length === 2 && gj.success !== false && !gj.error) {
-                  detectedCountry = cc;
-                  if (gj.city) detectedCity = String(gj.city).trim();
-                  break;
-                }
-              }
-            } catch {}
-          }
-          return {
-            status: 'REACHABLE',
-            latencyMs,
-            exitIp,
-            country: detectedCountry,
-            city: detectedCity,
-            detectedProtocol: proto,
-            message: `Tunnel OK (${exitIp}${detectedCountry ? ` · ${detectedCountry}` : ''} · ${proto} · ${latencyMs}ms)`,
-          };
-        }
-      }
-      lastErr = new Error(`Unexpected status ${res.status}`);
-    } catch (err) {
-      lastErr = err;
-      const cls = classifyProxyError(err);
-      // If TCP/TLS/CONNECT/Auth failed before reaching any endpoint, no need to repeat other IP URLs on this protocol
-      if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED' || String(err.message || '').includes('CONNECT failed')) {
-        throw err;
+  // Step 1: Fast Mobile-style tunnel handshake (< 6s) so working proxies pass almost instantly
+  // and wrong protocols fail cleanly without waiting 3 x 20s!
+  const tunnel = await openTunnelSocket(probeProxy, 'api.ipify.org', 443, creds, 6000);
+  try { tunnel.destroy(); } catch {}
+  const handshakeMs = Math.max(1, Date.now() - started);
+
+  // Step 2: Best-effort lightweight Exit IP + Country lookup (5s cap).
+  // Even if geo lookup is rate-limited/slow, verified CONNECT tunnel still reports REACHABLE!
+  let exitIp = '';
+  let detectedCountry = String(proxy.country || '').trim().toUpperCase();
+  let detectedCity = String(proxy.city || '').trim();
+
+  try {
+    const geoRes = await httpsGetViaProxy(probeProxy, 'https://ipwho.is/', creds, 5000);
+    if (geoRes.status >= 200 && geoRes.status < 300) {
+      const gj = JSON.parse(geoRes.body);
+      if (gj && gj.ip && gj.success !== false) {
+        exitIp = String(gj.ip).trim();
+        const cc = String(gj.country_code || gj.countryCode || '').trim().toUpperCase();
+        if (cc.length === 2) detectedCountry = cc;
+        if (gj.city) detectedCity = String(gj.city).trim();
       }
     }
+  } catch {}
+
+  if (!exitIp) {
+    try {
+      const ipRes = await httpsGetViaProxy(probeProxy, 'https://api.ipify.org?format=json', creds, 4500);
+      if (ipRes.status >= 200 && ipRes.status < 300) {
+        exitIp = parseExitIpFromResponse(ipRes.body);
+      }
+    } catch {}
   }
-  throw lastErr || new Error('Unable to resolve exit IP');
+
+  return {
+    status: 'REACHABLE',
+    latencyMs: handshakeMs,
+    exitIp,
+    country: detectedCountry,
+    city: detectedCity,
+    detectedProtocol: proto,
+    message: exitIp
+      ? `Tunnel OK (${exitIp}${detectedCountry ? ` · ${detectedCountry}` : ''} · ${proto} · ${handshakeMs}ms)`
+      : `Tunnel OK (${proto}${detectedCountry ? ` · ${detectedCountry}` : ''} · ${handshakeMs}ms)`,
+  };
 }
 
 function buildFriendlyProxyError(status, rawMessage) {
@@ -369,55 +425,65 @@ async function testProxyProfile(proxy, sessionSalt = '') {
   const isAuto = rawProto === 'AUTO' || Boolean(proxy.autoDetectProtocol);
   const protoOrder = isAuto ? ['HTTP', 'HTTPS', 'SOCKS5'] : [rawProto, ...getFallbackProtocols(rawProto)];
 
-  let primaryResult = null;
-  for (let i = 0; i < protoOrder.length; i += 1) {
-    const tryProto = protoOrder[i];
-    try {
-      const hit = await testWithProtocol(proxy, tryProto, creds, started);
-      if (hit && hit.status === 'REACHABLE') {
-        const autoTagged = (tryProto !== rawProto || isAuto) ? ` [Auto: ${tryProto}]` : '';
-        return {
-          ...hit,
-          detectedProtocol: tryProto,
-          message: hit.message.includes(tryProto) ? hit.message : `${hit.message}${autoTagged}`,
-        };
-      }
-    } catch (err) {
-      const cls = classifyProxyError(err);
-      if (!primaryResult) {
-        primaryResult = {
-          status: cls.status,
-          latencyMs: null,
-          exitIp: '',
-          country: '',
-          city: '',
-          message: cls.message,
-          friendlyError: buildFriendlyProxyError(cls.status, cls.message),
-        };
-      }
-      if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED') {
-        return {
-          status: cls.status,
-          latencyMs: null,
-          exitIp: '',
-          country: '',
-          city: '',
-          message: cls.message,
-          friendlyError: buildFriendlyProxyError(cls.status, cls.message),
-        };
+  const runProbe = async () => {
+    let primaryResult = null;
+    for (let i = 0; i < protoOrder.length; i += 1) {
+      const tryProto = protoOrder[i];
+      try {
+        const hit = await testWithProtocol(proxy, tryProto, creds, started);
+        if (hit && hit.status === 'REACHABLE') {
+          const autoTagged = (tryProto !== rawProto || isAuto) ? ` [Auto: ${tryProto}]` : '';
+          return {
+            ...hit,
+            detectedProtocol: tryProto,
+            message: hit.message.includes(tryProto) ? hit.message : `${hit.message}${autoTagged}`,
+          };
+        }
+      } catch (err) {
+        const cls = classifyProxyError(err);
+        if (!primaryResult) {
+          primaryResult = {
+            status: cls.status,
+            latencyMs: null,
+            exitIp: '',
+            country: '',
+            city: '',
+            message: cls.message,
+            friendlyError: buildFriendlyProxyError(cls.status, cls.message),
+          };
+        }
+        if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED') {
+          return primaryResult;
+        }
       }
     }
-  }
 
-  return primaryResult || {
-    status: 'PROTOCOL_ERROR',
-    latencyMs: null,
-    exitIp: '',
-    country: '',
-    city: '',
-    message: 'Protocol probe failed',
-    friendlyError: buildFriendlyProxyError('PROTOCOL_ERROR', 'HTTP/HTTPS/SOCKS5 sab fail ho gaye'),
+    return primaryResult || {
+      status: 'PROTOCOL_ERROR',
+      latencyMs: null,
+      exitIp: '',
+      country: '',
+      city: '',
+      message: 'Protocol probe failed',
+      friendlyError: buildFriendlyProxyError('PROTOCOL_ERROR', 'HTTP/HTTPS/SOCKS5 sab fail ho gaye'),
+    };
   };
+
+  try {
+    // Hard 15s cap prevents UI or Pre-Start checks from ever hanging on dead/hanging sockets
+    return await withHardTimeout(runProbe(), 15000, 'Proxy test timeout');
+  } catch (err) {
+    const cls = classifyProxyError(err);
+    return {
+      status: cls.status,
+      latencyMs: null,
+      exitIp: '',
+      country: '',
+      city: '',
+      message: cls.message,
+      friendlyError: buildFriendlyProxyError(cls.status, cls.message),
+    };
+  }
 }
 
 async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {

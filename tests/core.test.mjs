@@ -607,3 +607,37 @@ test('parseFlexibleProxyInput supports ip:port, user:pass@ip:port, ip:port:user:
   assert.equal(bulk.valid[1].protocol, 'HTTPS');
   assert.equal(bulk.valid[1].autoDetectProtocol, false);
 });
+
+test('testProxyProfile settles quickly on IP-literal HTTPS without servername crash and auto-detects HTTP CONNECT', async () => {
+  const net = require('net');
+  const { testProxyProfile } = require('../src/main/proxyEngine');
+
+  const server = net.createServer((client) => {
+    let head = '';
+    client.on('data', function onD(chunk) {
+      head += chunk.toString('latin1');
+      if (head.includes('\r\n\r\n')) {
+        client.removeListener('data', onD);
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        client.end();
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    // Must NOT crash or hang when host is an IP literal and protocol is HTTPS or AUTO!
+    const t0 = Date.now();
+    const resAuto = await testProxyProfile({ host: '127.0.0.1', port, protocol: 'AUTO', profileName: 'ip-auto' });
+    assert.equal(resAuto.status, 'REACHABLE');
+    assert.equal(resAuto.detectedProtocol, 'HTTP');
+    assert.ok(Date.now() - t0 < 12000);
+
+    const resHttpsFallback = await testProxyProfile({ host: '127.0.0.1', port, protocol: 'HTTPS', profileName: 'ip-https' });
+    assert.equal(resHttpsFallback.status, 'REACHABLE');
+    assert.equal(resHttpsFallback.detectedProtocol, 'HTTP');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

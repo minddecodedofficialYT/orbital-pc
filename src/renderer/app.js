@@ -924,15 +924,17 @@
       const slowBadge = (p.lastTestStatus === 'REACHABLE' && Number(p.lastLatencyMs || 0) > 3500)
         ? '<span class="badge amber">Slow</span>'
         : '';
+      const canEdit = p.source !== 'SERVER_FREE';
       return `
         <div class="proxy-row ${isSel ? 'selected' : ''}" data-pid="${escapeHtml(p.id)}">
           <div>
-            <strong>${escapeHtml(p.profileName)}</strong> ${isSel ? '<span class="badge">Selected</span>' : ''} ${slowBadge}
+            <strong>${escapeHtml(p.profileName)}</strong> <span class="badge">${escapeHtml(p.protocol || 'HTTP')}</span> ${isSel ? '<span class="badge">Selected</span>' : ''} ${slowBadge}
             <div class="muted">${escapeHtml(formatProxySubtitle(p))}</div>
           </div>
           <div class="row-gap">
             <span class="badge ${badgeCls}">${escapeHtml(statusText)}</span>
             <button class="btn-soft sm btn-test-proxy" data-pid="${escapeHtml(p.id)}">Test</button>
+            ${canEdit ? `<button class="btn-soft sm btn-edit-proxy" data-pid="${escapeHtml(p.id)}">Edit</button>` : ''}
             <button class="btn-danger sm btn-del-proxy" data-pid="${escapeHtml(p.id)}">Delete</button>
           </div>
         </div>
@@ -953,7 +955,10 @@
         btn.textContent = 'Testing...';
         btn.disabled = true;
         try {
-          const res = await api.testProxy(btn.dataset.pid);
+          const res = await Promise.race([
+            api.testProxy(btn.dataset.pid),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('Test timeout (18s)')), 18000)),
+          ]);
           showToast(`${res.status}: ${res.message}`);
         } catch (err) {
           showToast(`Test error: ${err && err.message ? err.message : err}`);
@@ -961,6 +966,12 @@
           btn.disabled = false;
           btn.textContent = 'Test';
         }
+      };
+    });
+    listEl.querySelectorAll('.btn-edit-proxy').forEach((btn) => {
+      btn.onclick = () => {
+        const target = (appData && appData.state && appData.state.proxies || []).find((x) => x.id === btn.dataset.pid);
+        if (target) openAddProxyModal(target);
       };
     });
     listEl.querySelectorAll('.btn-del-proxy').forEach((btn) => {
@@ -1970,28 +1981,35 @@
     };
   });
   $('btn-clear-single-proxy').onclick = () => { selectedSingleProxyId = null; renderAll(); };
-  function resetAddProxyModal() {
+  let editingProxyId = null;
+
+  function resetAddProxyModal(existing = null) {
+    editingProxyId = existing ? existing.id : null;
+    $('px-modal-title').textContent = existing ? 'Edit Proxy Profile' : 'Add Proxy (Smart Auto-Detect)';
     $('px-quick-paste').value = '';
-    $('px-name').value = '';
-    $('px-protocol').value = 'AUTO';
-    $('px-host').value = '';
-    $('px-port').value = '';
-    $('px-user').value = '';
-    $('px-pass').value = '';
-    $('px-country').value = '';
+    $('px-name').value = existing ? (existing.profileName || '') : '';
+    $('px-section').value = existing ? (existing.section || 'MY_ROTATING') : 'MY_ROTATING';
+    $('px-protocol').value = existing ? (existing.protocol || 'HTTP') : 'AUTO';
+    $('px-host').value = existing ? (existing.host || '') : '';
+    $('px-port').value = existing ? String(existing.port || '') : '';
+    $('px-user').value = existing ? (existing.username || '') : '';
+    $('px-pass').value = existing ? (existing.password || '') : '';
+    $('px-country').value = existing ? (existing.country || '') : '';
+    $('px-folder').value = existing ? (existing.folderName || 'Other IP') : 'Other IP';
     $('px-test-status-box').classList.add('hidden');
     $('px-test-status-box').textContent = '';
-    $('btn-force-save-proxy').classList.add('hidden');
+    $('btn-force-save-proxy').classList.toggle('hidden', !existing);
+    $('btn-save-proxy').textContent = existing ? 'Test & Update' : 'Test & Add Proxy';
   }
 
-  function openAddProxyModal() {
-    resetAddProxyModal();
+  function openAddProxyModal(existing = null) {
+    resetAddProxyModal(existing);
     openModal('modal-add-proxy');
   }
 
-  $('btn-open-add-proxy').onclick = openAddProxyModal;
-  $('btn-auto-open-add-proxy').onclick = openAddProxyModal;
-  $('btn-sch-open-add-proxy').onclick = openAddProxyModal;
+  $('btn-open-add-proxy').onclick = () => openAddProxyModal(null);
+  $('btn-auto-open-add-proxy').onclick = () => openAddProxyModal(null);
+  $('btn-sch-open-add-proxy').onclick = () => openAddProxyModal(null);
   $('btn-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
   $('btn-auto-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
   $('btn-sch-open-bulk-proxy').onclick = () => openModal('modal-bulk-proxy');
@@ -2055,6 +2073,7 @@
     box.textContent = skipTest ? 'Saving proxy...' : 'Checking proxy tunnel (HTTP / HTTPS / SOCKS5) & detecting Country...';
     try {
       const res = await api.smartTestAndAddProxy({
+        editId: editingProxyId,
         rawInput: $('px-quick-paste').value.trim(),
         profileName: $('px-name').value.trim(),
         section: $('px-section').value,
@@ -2069,10 +2088,12 @@
       });
       if (res && res.ok) {
         const p = res.proxy || {};
+        const wasEdit = Boolean(editingProxyId);
+        editingProxyId = null;
         closeModal('modal-add-proxy');
         showToast(skipTest
-          ? `Saved ${p.profileName} (${p.protocol})`
-          : `Added & Working: ${p.country || 'IP'} · ${p.protocol} · ${p.lastExitIp || ''}`);
+          ? `${wasEdit ? 'Updated' : 'Saved'} ${p.profileName} (${p.protocol})`
+          : `${wasEdit ? 'Updated' : 'Added'} & Working: ${p.country || 'IP'} · ${p.protocol} · ${p.lastExitIp || ''}`);
       } else {
         box.textContent = `❌ Proxy test fail: ${(res && res.error) || 'Connection failed'}. Aap details check karke dubara try karein ya "Save Anyway" dabayein.`;
         forceBtn.classList.remove('hidden');
@@ -2083,7 +2104,7 @@
     } finally {
       btn.disabled = false;
       forceBtn.disabled = false;
-      btn.textContent = 'Test & Add Proxy';
+      btn.textContent = editingProxyId ? 'Test & Update' : 'Test & Add Proxy';
     }
   }
 
@@ -2100,7 +2121,7 @@
     const btn = $('btn-run-bulk-import');
     const autoTest = $('bulk-test-after-add').checked;
     btn.disabled = true;
-    btn.textContent = autoTest ? 'Importing & Auto-Detecting...' : 'Importing...';
+    btn.textContent = 'Importing...';
     try {
       const res = await api.bulkImport({
         rawText: raw,
@@ -2112,8 +2133,8 @@
         },
       });
       closeModal('modal-bulk-proxy');
-      showToast(autoTest
-        ? `Imported ${res.addedCount}: ${res.reachableCount || 0} working, ${res.failedCount || 0} failed (Proto & Country auto-detected)`
+      showToast(res.backgroundTesting
+        ? `Imported ${res.addedCount} proxies — testing Protocol & Country fast in background...`
         : `Imported ${res.addedCount} proxies (${res.skippedDuplicates} duplicates skipped)`);
     } catch (e) {
       showToast(`Import error: ${e && e.message ? e.message : e}`);
@@ -2123,11 +2144,11 @@
     }
   };
   $('btn-test-section-proxies').onclick = async () => {
-    const list = getFilteredProxiesForView().slice(0, 40).map((p) => p.id);
+    const list = getFilteredProxiesForView().slice(0, 200).map((p) => p.id);
     if (!list.length) return showToast('No proxies in current tab to test');
-    showToast(`Batch testing ${list.length} proxies...`);
+    showToast(`Testing ${list.length} proxies...`);
     const res = await api.bulkTestProxies({ proxyIds: list });
-    showToast(`Batch test complete: ${res.reachable}/${res.tested} reachable`);
+    showToast(`Test complete: ${res.reachable}/${res.tested} reachable`);
   };
   $('btn-export-working-proxies').onclick = async () => {
     const working = (appData.state.proxies || []).filter((p) => p.lastTestStatus === 'REACHABLE' || p.section === 'MY_ROTATING' || p.section === 'MY_FIXED');

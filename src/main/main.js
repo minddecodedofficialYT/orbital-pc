@@ -248,6 +248,7 @@ app.whenReady().then(() => {
     const isAuto = explicitProto === 'AUTO' || Boolean(parsed && parsed.autoDetectProtocol);
 
     const candidate = {
+      ...(payload.editId ? { id: String(payload.editId) } : {}),
       profileName: String(payload.profileName || '').trim() || `${host}:${port}`,
       section: payload.section || 'MY_ROTATING',
       folderName: String(payload.folderName || 'Other IP').trim() || 'Other IP',
@@ -301,37 +302,46 @@ app.whenReady().then(() => {
   ipcMain.handle('orbital:bulkImport', async (_, { rawText, destination, testAfterAdd = true }) => {
     const res = store.bulkImportProxies(rawText, destination);
     broadcastState();
-    let reachableCount = 0;
-    let failedCount = 0;
-    if (testAfterAdd && Array.isArray(res.addedIds) && res.addedIds.length) {
+    const shouldBackgroundTest = Boolean(testAfterAdd && Array.isArray(res.addedIds) && res.addedIds.length);
+    if (shouldBackgroundTest) {
       const addedSet = new Set(res.addedIds);
       const targets = store.state.proxies.filter((p) => addedSet.has(p.id));
-      const chunkSize = 4;
-      for (let i = 0; i < targets.length; i += chunkSize) {
-        const batch = targets.slice(i, i + chunkSize);
-        await Promise.all(batch.map(async (proxy) => {
-          const tRes = await testProxyProfile(proxy);
-          if (tRes.status === 'REACHABLE') reachableCount += 1;
-          else {
-            failedCount += 1;
-            if (runner) runner.recordErrorLog(`BulkProxyTest (${proxy.profileName})`, `${tRes.status}: ${tRes.friendlyError || tRes.message}`);
+      // Run fast live testing in background chunks of 6 so UI never blocks/spins indefinitely
+      setImmediate(async () => {
+        try {
+          const chunkSize = 6;
+          for (let i = 0; i < targets.length; i += chunkSize) {
+            const batch = targets.slice(i, i + chunkSize);
+            await Promise.all(batch.map(async (proxy) => {
+              const tRes = await testProxyProfile(proxy).catch((e) => ({
+                status: 'PROTOCOL_ERROR',
+                latencyMs: null,
+                exitIp: '',
+                country: '',
+                city: '',
+                message: e && e.message ? e.message : 'Test error',
+              }));
+              if (tRes.status !== 'REACHABLE' && runner) {
+                runner.recordErrorLog(`BulkProxyTest (${proxy.profileName})`, `${tRes.status}: ${tRes.friendlyError || tRes.message}`);
+              }
+              store.addOrUpdateProxy({
+                ...proxy,
+                protocol: tRes.detectedProtocol || proxy.protocol,
+                autoDetectProtocol: false,
+                country: proxy.country || tRes.country || '',
+                city: proxy.city || tRes.city || '',
+                lastTestStatus: tRes.status,
+                lastLatencyMs: tRes.latencyMs,
+                lastExitIp: tRes.exitIp || proxy.lastExitIp,
+                lastTestedAtMs: Date.now(),
+              });
+            }));
+            broadcastState();
           }
-          store.addOrUpdateProxy({
-            ...proxy,
-            protocol: tRes.detectedProtocol || proxy.protocol,
-            autoDetectProtocol: false,
-            country: proxy.country || tRes.country || '',
-            city: proxy.city || tRes.city || '',
-            lastTestStatus: tRes.status,
-            lastLatencyMs: tRes.latencyMs,
-            lastExitIp: tRes.exitIp || proxy.lastExitIp,
-            lastTestedAtMs: Date.now(),
-          });
-        }));
-        broadcastState();
-      }
+        } catch {}
+      });
     }
-    return { ...res, reachableCount, failedCount };
+    return { ...res, backgroundTesting: shouldBackgroundTest };
   });
 
   ipcMain.handle('orbital:pickProxyTxtFile', async () => {
@@ -452,9 +462,9 @@ app.whenReady().then(() => {
   ipcMain.handle('orbital:captureTabFrame', async (_, { sessionId, tabId }) => runner.captureTabFrame(sessionId, tabId));
 
   ipcMain.handle('orbital:bulkTestProxies', async (_, { proxyIds = [] } = {}) => {
-    const targets = store.state.proxies.filter((p) => !proxyIds.length || proxyIds.includes(p.id)).slice(0, 40);
+    const targets = store.state.proxies.filter((p) => !proxyIds.length || proxyIds.includes(p.id)).slice(0, 200);
     let reachable = 0;
-    const chunkSize = 5;
+    const chunkSize = 6;
     for (let i = 0; i < targets.length; i += chunkSize) {
       const batch = targets.slice(i, i + chunkSize);
       await Promise.all(batch.map(async (proxy) => {
