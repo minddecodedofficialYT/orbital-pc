@@ -641,3 +641,43 @@ test('testProxyProfile settles quickly on IP-literal HTTPS without servername cr
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('testProxyProfile AUTO detects pure SOCKS5 immediately without waiting on HTTP/HTTPS timeouts', async () => {
+  const net = require('net');
+  const { testProxyProfile } = require('../src/main/proxyEngine');
+
+  // Pure SOCKS5 server (no auth) that ignores HTTP CONNECT ('C' = 0x43) by replying [0x05, 0xFF] and closing,
+  // or holds HTTP briefly — parallel AUTO race must still detect SOCKS5 cleanly under 3s!
+  const socksSrv = net.createServer((sock) => {
+    let stage = 'greeting';
+    sock.on('data', (chunk) => {
+      if (stage === 'greeting') {
+        if (chunk[0] !== 0x05) {
+          // Simulates SOCKS5 proxy rejecting HTTP/TLS without closing immediately (or sending binary 0x05 0xFF)
+          sock.write(Buffer.from([0x05, 0xff]));
+          return;
+        }
+        stage = 'connect';
+        sock.write(Buffer.from([0x05, 0x00]));
+      } else if (stage === 'connect') {
+        stage = 'done';
+        // SOCKS5 reply: VER=5, REP=0, RSV=0, ATYP=1, 0.0.0.0:0
+        sock.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+        sock.end();
+      }
+    });
+  });
+
+  await new Promise((resolve) => socksSrv.listen(0, '127.0.0.1', resolve));
+  const { port } = socksSrv.address();
+  try {
+    const t0 = Date.now();
+    const res = await testProxyProfile({ host: '127.0.0.1', port, protocol: 'AUTO', profileName: 'fusion-socks5' });
+    const elapsed = Date.now() - t0;
+    assert.equal(res.status, 'REACHABLE');
+    assert.equal(res.detectedProtocol, 'SOCKS5');
+    assert.ok(elapsed < 4000, `Expected fast SOCKS5 detection < 4s, took ${elapsed}ms`);
+  } finally {
+    await new Promise((resolve) => socksSrv.close(resolve));
+  }
+});

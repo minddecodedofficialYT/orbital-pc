@@ -100,7 +100,12 @@ function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 1000
     if (!cleanHost || !Number.isInteger(cleanPort) || cleanPort < 1 || cleanPort > 65535) {
       return reject(new Error('Invalid proxy host or port'));
     }
-    const raw = net.createConnection({ host: cleanHost, port: cleanPort });
+    const raw = net.createConnection({
+      host: cleanHost,
+      port: cleanPort,
+      autoSelectFamily: true,
+      autoSelectFamilyAttemptTimeout: 300,
+    });
     let settled = false;
     const fail = (err) => {
       if (settled) return;
@@ -216,6 +221,11 @@ function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 1000
             const onData = (chunk) => {
               try {
                 respBuf = Buffer.concat([respBuf, chunk]);
+                // Fast-exit (< 5ms) if server responded with binary SOCKS5/SOCKS4/TLS bytes instead of HTTP headers!
+                if (respBuf.length > 0 && respBuf[0] !== 0x48 /* 'H' */) {
+                  transport.removeListener('data', onData);
+                  return failTransport(new Error(`Non-HTTP response byte 0x${respBuf[0].toString(16)} (likely SOCKS5/SOCKS4)`));
+                }
                 const endIdx = respBuf.indexOf('\r\n\r\n');
                 if (endIdx < 0) {
                   if (respBuf.length > 16384) failTransport(new Error('CONNECT response too large'));
@@ -352,16 +362,15 @@ const IP_PROBE_URLS = [
   'https://icanhazip.com/',
 ];
 
-async function testWithProtocol(proxy, proto, creds, started) {
+async function probeHandshakeFast(proxy, proto, creds, started) {
   const probeProxy = { ...proxy, protocol: proto };
-  // Step 1: Fast Mobile-style tunnel handshake (< 6s) so working proxies pass almost instantly
-  // and wrong protocols fail cleanly without waiting 3 x 20s!
-  const tunnel = await openTunnelSocket(probeProxy, 'api.ipify.org', 443, creds, 6000);
+  const tunnel = await openTunnelSocket(probeProxy, 'api.ipify.org', 443, creds, 9000);
   try { tunnel.destroy(); } catch {}
-  const handshakeMs = Math.max(1, Date.now() - started);
+  return { proto, handshakeMs: Math.max(1, Date.now() - started) };
+}
 
-  // Step 2: Best-effort lightweight Exit IP + Country lookup (5s cap).
-  // Even if geo lookup is rate-limited/slow, verified CONNECT tunnel still reports REACHABLE!
+async function enrichProtocolWithGeo(proxy, proto, creds, handshakeMs) {
+  const probeProxy = { ...proxy, protocol: proto };
   let exitIp = '';
   let detectedCountry = String(proxy.country || '').trim().toUpperCase();
   let detectedCity = String(proxy.city || '').trim();
@@ -423,55 +432,87 @@ async function testProxyProfile(proxy, sessionSalt = '') {
   const creds = buildEffectiveProxyCredentials(proxy, sessionSalt || `t_${Date.now().toString(36)}`);
   const rawProto = String(proxy.protocol || 'AUTO').toUpperCase();
   const isAuto = rawProto === 'AUTO' || Boolean(proxy.autoDetectProtocol);
-  const protoOrder = isAuto ? ['HTTP', 'HTTPS', 'SOCKS5'] : [rawProto, ...getFallbackProtocols(rawProto)];
+  // Stagger SOCKS5 right behind HTTP (180ms) and HTTPS (360ms) in PARALLEL so pure SOCKS5 (e.g. Fusion)
+  // never waits 12 seconds behind dead HTTP/HTTPS timeouts!
+  const protoList = isAuto ? ['HTTP', 'SOCKS5', 'HTTPS'] : [rawProto, ...getFallbackProtocols(rawProto)];
 
   const runProbe = async () => {
-    let primaryResult = null;
-    for (let i = 0; i < protoOrder.length; i += 1) {
-      const tryProto = protoOrder[i];
+    if (isAuto) {
+      let authOrRefusedError = null;
+      let firstError = null;
       try {
-        const hit = await testWithProtocol(proxy, tryProto, creds, started);
-        if (hit && hit.status === 'REACHABLE') {
-          const autoTagged = (tryProto !== rawProto || isAuto) ? ` [Auto: ${tryProto}]` : '';
-          return {
-            ...hit,
-            detectedProtocol: tryProto,
-            message: hit.message.includes(tryProto) ? hit.message : `${hit.message}${autoTagged}`,
-          };
+        const winner = await Promise.any(
+          protoList.map((tryProto, idx) => (async () => {
+            if (idx > 0) await new Promise((r) => setTimeout(r, idx * 180));
+            return await probeHandshakeFast(proxy, tryProto, creds, started);
+          })()),
+        );
+        return await enrichProtocolWithGeo(proxy, winner.proto, creds, winner.handshakeMs);
+      } catch (aggErr) {
+        const list = (aggErr && Array.isArray(aggErr.errors)) ? aggErr.errors : [aggErr];
+        for (const e of list) {
+          const cls = classifyProxyError(e);
+          if (!firstError) firstError = cls;
+          if (!authOrRefusedError && (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED')) {
+            authOrRefusedError = cls;
+          }
         }
-      } catch (err) {
-        const cls = classifyProxyError(err);
-        if (!primaryResult) {
-          primaryResult = {
-            status: cls.status,
-            latencyMs: null,
-            exitIp: '',
-            country: '',
-            city: '',
-            message: cls.message,
-            friendlyError: buildFriendlyProxyError(cls.status, cls.message),
-          };
-        }
-        if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED') {
-          return primaryResult;
-        }
+        const chosen = authOrRefusedError || firstError || { status: 'PROTOCOL_ERROR', message: 'HTTP/SOCKS5/HTTPS sab fail ho gaye' };
+        return {
+          status: chosen.status,
+          latencyMs: null,
+          exitIp: '',
+          country: '',
+          city: '',
+          message: chosen.message,
+          friendlyError: buildFriendlyProxyError(chosen.status, chosen.message),
+        };
       }
     }
 
-    return primaryResult || {
-      status: 'PROTOCOL_ERROR',
-      latencyMs: null,
-      exitIp: '',
-      country: '',
-      city: '',
-      message: 'Protocol probe failed',
-      friendlyError: buildFriendlyProxyError('PROTOCOL_ERROR', 'HTTP/HTTPS/SOCKS5 sab fail ho gaye'),
-    };
+    let primaryResult = null;
+    try {
+      const winner = await probeHandshakeFast(proxy, protoList[0], creds, started);
+      return await enrichProtocolWithGeo(proxy, winner.proto, creds, winner.handshakeMs);
+    } catch (err) {
+      const cls = classifyProxyError(err);
+      primaryResult = {
+        status: cls.status,
+        latencyMs: null,
+        exitIp: '',
+        country: '',
+        city: '',
+        message: cls.message,
+        friendlyError: buildFriendlyProxyError(cls.status, cls.message),
+      };
+      if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED') {
+        return primaryResult;
+      }
+    }
+
+    const fbProtos = protoList.slice(1);
+    if (fbProtos.length) {
+      try {
+        const winner = await Promise.any(
+          fbProtos.map((fbProto, idx) => (async () => {
+            if (idx > 0) await new Promise((r) => setTimeout(r, idx * 150));
+            return await probeHandshakeFast(proxy, fbProto, creds, started);
+          })()),
+        );
+        const enriched = await enrichProtocolWithGeo(proxy, winner.proto, creds, winner.handshakeMs);
+        return {
+          ...enriched,
+          detectedProtocol: winner.proto,
+          message: enriched.message.includes(winner.proto) ? enriched.message : `${enriched.message} [Auto: ${winner.proto}]`,
+        };
+      } catch {}
+    }
+
+    return primaryResult;
   };
 
   try {
-    // Hard 15s cap prevents UI or Pre-Start checks from ever hanging on dead/hanging sockets
-    return await withHardTimeout(runProbe(), 15000, 'Proxy test timeout');
+    return await withHardTimeout(runProbe(), 20000, 'Proxy test timeout');
   } catch (err) {
     const cls = classifyProxyError(err);
     return {
