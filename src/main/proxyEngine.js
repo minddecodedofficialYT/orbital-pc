@@ -34,10 +34,11 @@ function parseHttpStatusCode(statusLine) {
 
 function getFallbackProtocols(primaryProto) {
   const upper = String(primaryProto || 'HTTP').toUpperCase();
-  if (upper === 'HTTPS') return ['HTTP', 'SOCKS5'];
-  if (upper === 'HTTP') return ['SOCKS5'];
-  if (upper === 'SOCKS5') return ['HTTP'];
-  return ['HTTP', 'SOCKS5'];
+  if (upper === 'HTTPS') return ['HTTP', 'SOCKS5', 'SOCKS4'];
+  if (upper === 'HTTP') return ['SOCKS5', 'HTTPS', 'SOCKS4'];
+  if (upper === 'SOCKS5') return ['HTTP', 'HTTPS', 'SOCKS4'];
+  if (upper === 'SOCKS4') return ['SOCKS5', 'HTTP'];
+  return ['HTTP', 'SOCKS5', 'HTTPS', 'SOCKS4'];
 }
 
 function parseExitIpFromResponse(body) {
@@ -197,6 +198,45 @@ function openTunnelSocket(proxy, targetHost, targetPort, creds, timeoutMs = 1000
           };
           raw.on('data', onSocksData);
           raw.write(hello);
+          return;
+        }
+
+        if (protocol === 'SOCKS4') {
+          const userBuf = Buffer.from(String(creds.username || '').trim(), 'ascii');
+          const hostBuf = Buffer.from(String(targetHost || '').trim(), 'ascii');
+          // SOCKS4a remote DNS: VN=4, CD=1, PORT, DSTIP=0.0.0.1, USERID, 0x00, HOSTNAME, 0x00
+          const pkt = Buffer.alloc(10 + userBuf.length + hostBuf.length);
+          let off = 0;
+          pkt[off++] = 0x04;
+          pkt[off++] = 0x01;
+          pkt.writeUInt16BE(targetPort, off); off += 2;
+          pkt[off++] = 0x00; pkt[off++] = 0x00; pkt[off++] = 0x00; pkt[off++] = 0x01;
+          userBuf.copy(pkt, off); off += userBuf.length;
+          pkt[off++] = 0x00;
+          hostBuf.copy(pkt, off); off += hostBuf.length;
+          pkt[off++] = 0x00;
+
+          let s4Buf = Buffer.alloc(0);
+          const onSocks4Data = (chunk) => {
+            try {
+              s4Buf = Buffer.concat([s4Buf, chunk]);
+              if (s4Buf.length < 8) return;
+              raw.removeListener('data', onSocks4Data);
+              if (s4Buf[1] !== 0x5A) {
+                return fail(new Error(`SOCKS4a CONNECT rejected code=0x${s4Buf[1].toString(16)}`));
+              }
+              const extra = s4Buf.subarray(8);
+              settled = true;
+              raw.removeListener('error', fail);
+              raw.setTimeout(0);
+              if (extra.length > 0) raw.unshift(extra);
+              resolve(raw);
+            } catch (e) {
+              fail(e);
+            }
+          };
+          raw.on('data', onSocks4Data);
+          raw.write(pkt);
           return;
         }
 
@@ -432,9 +472,9 @@ async function testProxyProfile(proxy, sessionSalt = '') {
   const creds = buildEffectiveProxyCredentials(proxy, sessionSalt || `t_${Date.now().toString(36)}`);
   const rawProto = String(proxy.protocol || 'AUTO').toUpperCase();
   const isAuto = rawProto === 'AUTO' || Boolean(proxy.autoDetectProtocol);
-  // Stagger SOCKS5 right behind HTTP (180ms) and HTTPS (360ms) in PARALLEL so pure SOCKS5 (e.g. Fusion)
-  // never waits 12 seconds behind dead HTTP/HTTPS timeouts!
-  const protoList = isAuto ? ['HTTP', 'SOCKS5', 'HTTPS'] : [rawProto, ...getFallbackProtocols(rawProto)];
+  // Stagger SOCKS5 right behind HTTP (160ms), HTTPS (320ms), and SOCKS4 (480ms) in PARALLEL so pure SOCKS5
+  // (e.g. Fusion) or SOCKS4 never waits behind dead HTTP/HTTPS timeouts!
+  const protoList = isAuto ? ['HTTP', 'SOCKS5', 'HTTPS', 'SOCKS4'] : [rawProto, ...getFallbackProtocols(rawProto)];
 
   const runProbe = async () => {
     if (isAuto) {
@@ -848,6 +888,7 @@ module.exports = {
   SERVER_FREE_PROXY_URL,
   buildRotatingUsername,
   buildEffectiveProxyCredentials,
+  openTunnelSocket,
   httpsGetViaProxy,
   parseExitIpFromResponse,
   getFallbackProtocols,

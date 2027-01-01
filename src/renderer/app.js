@@ -2019,17 +2019,26 @@
     if (!line) return null;
     let working = line;
     let explicitProto = null;
-    const m = working.match(/^(https?|socks5h?|socks4):\/\/(.+)$/i);
+    const m = working.match(/^(https?|socks5h?|socks4a?):\/\/(.+)$/i);
     if (m) {
       const p = m[1].toUpperCase();
-      explicitProto = (p === 'SOCKS5H' || p === 'SOCKS4') ? 'SOCKS5' : p;
+      explicitProto = p === 'SOCKS5H' ? 'SOCKS5' : ((p === 'SOCKS4A' || p === 'SOCKS4') ? 'SOCKS4' : p);
       working = m[2].trim().split('/')[0];
     }
     let host = '';
     let port = '';
     let user = '';
     let pass = '';
-    if (working.includes('@')) {
+    if (working.includes('|') && !working.includes('@')) {
+      const p = working.split('|').map((x) => x.trim()).filter(Boolean);
+      if (p.length === 2 || p.length >= 4) {
+        host = p[0]; port = p[1];
+        if (p.length >= 4) { user = p[2]; pass = p.slice(3).join(':'); }
+      } else if (p.length === 3 && p[0].includes(':')) {
+        const hp = p[0].split(':');
+        if (hp.length === 2) { host = hp[0]; port = hp[1]; user = p[1]; pass = p[2]; }
+      }
+    } else if (working.includes('@')) {
       const idx = working.lastIndexOf('@');
       const cred = working.slice(0, idx);
       const addr = working.slice(idx + 1);

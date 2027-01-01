@@ -536,9 +536,10 @@ test('proxyEngine parses JSON/text IPs, picks fallback protocols, and sends TLS 
   assert.equal(parseExitIpFromResponse('{"ip":"104.28.14.9"}'), '104.28.14.9');
   assert.equal(parseExitIpFromResponse('203.0.113.45\n'), '203.0.113.45');
   assert.equal(parseExitIpFromResponse('<html>400 Bad Request</html>'), '');
-  assert.deepEqual(getFallbackProtocols('HTTPS'), ['HTTP', 'SOCKS5']);
-  assert.deepEqual(getFallbackProtocols('HTTP'), ['SOCKS5']);
-  assert.deepEqual(getFallbackProtocols('SOCKS5'), ['HTTP']);
+  assert.deepEqual(getFallbackProtocols('HTTPS'), ['HTTP', 'SOCKS5', 'SOCKS4']);
+  assert.deepEqual(getFallbackProtocols('HTTP'), ['SOCKS5', 'HTTPS', 'SOCKS4']);
+  assert.deepEqual(getFallbackProtocols('SOCKS5'), ['HTTP', 'HTTPS', 'SOCKS4']);
+  assert.deepEqual(getFallbackProtocols('SOCKS4'), ['SOCKS5', 'HTTP']);
 
   let sawConnect = false;
   let firstTunnelByte = null;
@@ -680,4 +681,119 @@ test('testProxyProfile AUTO detects pure SOCKS5 immediately without waiting on H
   } finally {
     await new Promise((resolve) => socksSrv.close(resolve));
   }
+});
+
+test('startLocalProxyRelay bridges HTTP CONNECT through auth SOCKS5 and no-auth SOCKS5', async () => {
+  const net = require('net');
+  const { startLocalProxyRelay } = require('../src/main/localProxyRelay');
+
+  const echoSrv = net.createServer((sock) => {
+    sock.on('data', (chunk) => {
+      sock.write(Buffer.concat([Buffer.from('OK:'), chunk]));
+      sock.end();
+    });
+  });
+  await new Promise((resolve) => echoSrv.listen(0, '127.0.0.1', resolve));
+  const echoPort = echoSrv.address().port;
+
+  let connCount = 0;
+  const socksSrv = net.createServer((sock) => {
+    const idx = connCount++;
+    let stage = 'greeting';
+    let targetSock = null;
+    sock.on('data', (chunk) => {
+      if (stage === 'greeting') {
+        assert.equal(chunk[0], 0x05);
+        if (idx === 0) {
+          stage = 'auth';
+          sock.write(Buffer.from([0x05, 0x02]));
+        } else {
+          stage = 'connect';
+          sock.write(Buffer.from([0x05, 0x00]));
+        }
+        return;
+      }
+      if (stage === 'auth') {
+        assert.equal(chunk[0], 0x01);
+        stage = 'connect';
+        sock.write(Buffer.from([0x01, 0x00]));
+        return;
+      }
+      if (stage === 'connect') {
+        stage = 'relay';
+        targetSock = net.createConnection({ host: '127.0.0.1', port: echoPort }, () => {
+          sock.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+        });
+        targetSock.on('data', (d) => sock.write(d));
+        targetSock.on('end', () => sock.end());
+        return;
+      }
+      if (stage === 'relay' && targetSock) {
+        targetSock.write(chunk);
+      }
+    });
+  });
+  await new Promise((resolve) => socksSrv.listen(0, '127.0.0.1', resolve));
+  const socksPort = socksSrv.address().port;
+
+  const relayAuth = await startLocalProxyRelay({
+    proxy: { host: '127.0.0.1', port: socksPort, protocol: 'SOCKS5' },
+    creds: { username: 'fusionUser', password: 'fusionPass' },
+  });
+  const relayNoAuth = await startLocalProxyRelay({
+    proxy: { host: '127.0.0.1', port: socksPort, protocol: 'SOCKS5' },
+    creds: { username: '', password: '' },
+  });
+
+  const roundTrip = (relayPort, payload) => new Promise((resolve, reject) => {
+    const client = net.createConnection({ host: '127.0.0.1', port: relayPort }, () => {
+      client.write('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n');
+    });
+    let headersDone = false;
+    let body = '';
+    client.on('data', (chunk) => {
+      if (!headersDone) {
+        const s = chunk.toString('utf8');
+        if (s.includes('200 Connection Established')) {
+          headersDone = true;
+          client.write(payload);
+        }
+      } else {
+        body += chunk.toString('utf8');
+      }
+    });
+    client.on('end', () => resolve(body));
+    client.on('error', reject);
+  });
+
+  try {
+    assert.equal(await roundTrip(relayAuth.port, 'HELLO'), 'OK:HELLO');
+    assert.equal(await roundTrip(relayNoAuth.port, 'NOAUTH'), 'OK:NOAUTH');
+  } finally {
+    await relayAuth.close();
+    await relayNoAuth.close();
+    await new Promise((resolve) => socksSrv.close(resolve));
+    await new Promise((resolve) => echoSrv.close(resolve));
+  }
+});
+
+test('parseFlexibleProxyInput supports pipe delimiters, SOCKS4, and auth-free lines', () => {
+  const storage = require('../src/main/storage');
+  const p1 = storage.parseFlexibleProxyInput('198.51.100.1|5390|u1|p1');
+  assert.equal(p1.host, '198.51.100.1');
+  assert.equal(p1.port, 5390);
+  assert.equal(p1.username, 'u1');
+  assert.equal(p1.password, 'p1');
+
+  const p2 = storage.parseFlexibleProxyInput('socks4://198.51.100.2:1080');
+  assert.equal(p2.protocol, 'SOCKS4');
+  assert.equal(p2.host, '198.51.100.2');
+  assert.equal(p2.port, 1080);
+  assert.equal(p2.username, '');
+
+  const p3 = storage.parseFlexibleProxyInput('resi.fusionproxy.net:5390|user2|pass2');
+  assert.equal(p3.host, 'resi.fusionproxy.net');
+  assert.equal(p3.port, 5390);
+  assert.equal(p3.username, 'user2');
+  assert.equal(p3.password, 'pass2');
 });

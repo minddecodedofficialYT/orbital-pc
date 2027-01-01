@@ -523,7 +523,7 @@ function parseFlexibleProxyInput(rawLine, defaultProtocol = 'AUTO') {
   if (!line || line.startsWith('#') || line.startsWith('//')) return null;
   const defUpper = String(defaultProtocol || 'AUTO').toUpperCase();
   let explicitProtocol = false;
-  let protocol = defUpper === 'AUTO' ? 'HTTP' : (['HTTP', 'HTTPS', 'SOCKS5'].includes(defUpper) ? defUpper : 'HTTP');
+  let protocol = defUpper === 'AUTO' ? 'HTTP' : (['HTTP', 'HTTPS', 'SOCKS5', 'SOCKS4'].includes(defUpper) ? defUpper : 'HTTP');
   let host = '';
   let port = 0;
   let username = '';
@@ -531,18 +531,32 @@ function parseFlexibleProxyInput(rawLine, defaultProtocol = 'AUTO') {
 
   try {
     let working = line;
-    const schemeMatch = working.match(/^(https?|socks5h?|socks4):\/\/(.+)$/i);
+    const schemeMatch = working.match(/^(https?|socks5h?|socks4a?):\/\/(.+)$/i);
     if (schemeMatch) {
       explicitProtocol = true;
       const rawProto = schemeMatch[1].toUpperCase();
-      protocol = (rawProto === 'SOCKS5H' || rawProto === 'SOCKS4') ? 'SOCKS5' : rawProto;
+      protocol = rawProto === 'SOCKS5H' ? 'SOCKS5' : ((rawProto === 'SOCKS4A' || rawProto === 'SOCKS4') ? 'SOCKS4' : rawProto);
       working = schemeMatch[2].trim().replace(/\/+$/, '');
       const slashIdx = working.indexOf('/');
       if (slashIdx >= 0) working = working.slice(0, slashIdx);
     }
 
-    // Tab / semicolon / comma / whitespace delimited formats (only when not '@' auth URI and colons aren't password)
-    if (working.includes('\t') && !working.includes('@')) {
+    // Tab / pipe / semicolon / comma / whitespace delimited formats (when '@' isn't separating creds)
+    if (working.includes('|') && !working.includes('@')) {
+      const p = working.split('|').map((x) => x.trim()).filter(Boolean);
+      if (p.length === 2 || p.length >= 4) {
+        if (!p[0].includes(':') && Number.isInteger(Number(p[1]))) {
+          host = p[0]; port = Number(p[1]);
+          if (p.length >= 4) { username = p[2]; password = p.slice(3).join(':'); }
+        }
+      } else if (p.length === 3 && p[0].includes(':')) {
+        // host:port|user|pass
+        const hp = p[0].split(':');
+        if (hp.length === 2 && Number.isInteger(Number(hp[1]))) {
+          host = hp[0]; port = Number(hp[1]); username = p[1]; password = p[2];
+        }
+      }
+    } else if (working.includes('\t') && !working.includes('@')) {
       const p = working.split('\t').map((x) => x.trim()).filter(Boolean);
       if ((p.length === 2 || p.length >= 4) && !p[0].includes(':') && Number.isInteger(Number(p[1]))) {
         host = p[0];
@@ -626,7 +640,7 @@ function parseFlexibleProxyInput(rawLine, defaultProtocol = 'AUTO') {
     }
 
     return {
-      protocol: ['HTTP', 'HTTPS', 'SOCKS5'].includes(protocol) ? protocol : 'HTTP',
+      protocol: ['HTTP', 'HTTPS', 'SOCKS5', 'SOCKS4'].includes(protocol) ? protocol : 'HTTP',
       explicitProtocol,
       autoDetectProtocol: defUpper === 'AUTO' && !explicitProtocol,
       host: host.trim(),

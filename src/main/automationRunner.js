@@ -6,6 +6,7 @@ const { WORKFLOW_PRESETS, DEVICE_PRESETS, REGION_CATALOG, pickPresetForTab, reso
 const { normalizeSiteDomain, normalizeLinkEntries } = require('./storage');
 const { detectAvailableBrowser } = require('./browserFinder');
 const { verifyExitIpAndRegion, buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl } = require('./proxyEngine');
+const { startLocalProxyRelay } = require('./localProxyRelay');
 const { buildContextStealthScript } = require('./fingerprintEngine');
 const { performOrganicEntry, OrganicNoRepeatGuard, DAY_NIGHT_HOURLY_WEIGHTS } = require('./organicEngine');
 
@@ -898,6 +899,7 @@ class AutomationRunner {
     this.emitUpdate(this.getPublicSnapshot());
 
     let context = null;
+    let tabRelay = null;
     try {
       let proxyLaunchConfig = undefined;
       let region = REGION_CATALOG.US;
@@ -962,11 +964,24 @@ class AutomationRunner {
           this.store.addOrUpdateProxy({ ...proxyCandidate, protocol: verified.detectedProtocol });
         }
         const protoScheme = String(verified.detectedProtocol || proxyCandidate.protocol || 'HTTP').toLowerCase();
-        proxyLaunchConfig = {
-          server: `${protoScheme === 'https' ? 'https' : (protoScheme === 'socks5' ? 'socks5' : 'http')}://${proxyCandidate.host}:${proxyCandidate.port}`,
-          username: verified.username || undefined,
-          password: verified.password || undefined,
-        };
+        if (protoScheme === 'socks5' || protoScheme === 'socks4') {
+          // Chromium/Playwright natively fails authenticated SOCKS5/SOCKS4a proxies (`ERR_SOCKS_CONNECTION_FAILED`).
+          // Route through our per-tab strictly-loopback HTTP-CONNECT -> SOCKS5/SOCKS4a auth bridge!
+          tabRelay = await startLocalProxyRelay({
+            proxy: { ...proxyCandidate, protocol: protoScheme.toUpperCase() },
+            creds: {
+              username: verified.username || '',
+              password: verified.password || '',
+            },
+          });
+          proxyLaunchConfig = { server: tabRelay.serverUrl };
+        } else {
+          proxyLaunchConfig = {
+            server: `${protoScheme === 'https' ? 'https' : 'http'}://${proxyCandidate.host}:${proxyCandidate.port}`,
+            username: verified.username || undefined,
+            password: verified.password || undefined,
+          };
+        }
         // Mark exit IP used on this website for 24h cooldown rule
         this.store.markIpUsed(verifiedIp, targetUrl);
         this.pushSessionLog(session, `Tab ${tabIndex + 1}: verified IP ${verifiedIp} (${verified.countryCode} · ${region.timezone})`);
@@ -1264,6 +1279,9 @@ class AutomationRunner {
       if (context) {
         session.contexts.delete(context);
         await context.close().catch(() => {});
+      }
+      if (tabRelay) {
+        await tabRelay.close().catch(() => {});
       }
       // Match Mobile wipe behaviour: once wiped/finished/failed, remove tab card immediately so UI never keeps dead zombie tabs
       this.removeTabFromSession(session, tabEntry.id);
