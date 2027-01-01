@@ -567,22 +567,43 @@ async function testProxyProfile(proxy, sessionSalt = '') {
   }
 }
 
+function formatVerifyFailureReason(err, endpointChain = 'ipwho.is -> api.ipify.org -> ipapi.co', attempts = []) {
+  const raw = String((err && err.message) || err || '').trim();
+  const lower = raw.toLowerCase();
+  const attemptNote = Array.isArray(attempts) && attempts.length ? ` [${attempts.join(' | ')}]` : '';
+  if (raw.includes('407') || lower.includes('auth rejected') || lower.includes('authentication failed')) {
+    return `Exit IP verify failed: auth rejected (407 / invalid credentials)${attemptNote}`;
+  }
+  if (lower.includes('timeout') || lower.includes('timed out')) {
+    return `Exit IP verify failed: ${raw}${attemptNote}`;
+  }
+  if (raw) {
+    return raw.startsWith('Exit IP verify failed')
+      ? `${raw}${attemptNote}`
+      : `Exit IP verify failed: ${raw}${attemptNote}`;
+  }
+  return `Exit IP verify failed: ${endpointChain} unreachable through proxy${attemptNote}`;
+}
+
 async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {
   const creds = buildEffectiveProxyCredentials(proxy, sessionId);
   const primaryProto = String(proxy.protocol || 'HTTP').toUpperCase();
   const tryProtos = [primaryProto, ...getFallbackProtocols(primaryProto)];
   let lastError = null;
+  const attemptErrors = [];
 
   for (const proto of tryProtos) {
     const probeProxy = { ...proxy, protocol: proto };
     try {
-      // 1. Primary Geo+IP endpoint (ipwho.is), fallback to ipapi.co, then ipify + proxy.country catalog
+      // Fallback endpoints in order: ipwho.is -> api.ipify.org?format=json -> ipapi.co/json/ -> remaining probes
       let info = null;
+      let usedEndpoint = '';
       try {
         const res = await httpsGetViaProxy(probeProxy, 'https://ipwho.is/', creds, timeoutMs);
         if (res.status >= 200 && res.status < 300) {
           const j = JSON.parse(res.body);
           if (j && j.ip && j.success !== false) {
+            usedEndpoint = 'ipwho.is';
             info = {
               ip: j.ip,
               cc: j.country_code,
@@ -591,12 +612,42 @@ async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {
               lat: j.latitude,
               lon: j.longitude,
             };
+          } else {
+            attemptErrors.push(`ipwho.is: ${(j && j.message) || 'invalid IP response'}`);
           }
+        } else {
+          attemptErrors.push(`ipwho.is: HTTP ${res.status}`);
+          if (res.status === 407) throw new Error('HTTP 407 Proxy Authentication Failed');
         }
       } catch (e1) {
         lastError = e1;
+        attemptErrors.push(`ipwho.is: ${(e1 && e1.message) || 'error'}`);
         if (classifyProxyError(e1).status === 'AUTH_FAILED' || classifyProxyError(e1).status === 'CONNECTION_REFUSED') {
           throw e1;
+        }
+      }
+
+      if (!info) {
+        try {
+          const resIpify = await httpsGetViaProxy(probeProxy, 'https://api.ipify.org?format=json', creds, timeoutMs);
+          if (resIpify.status >= 200 && resIpify.status < 300) {
+            const rawIp = parseExitIpFromResponse(resIpify.body);
+            if (rawIp) {
+              usedEndpoint = 'api.ipify.org';
+              info = { ip: rawIp, cc: proxy.country || 'US' };
+            } else {
+              attemptErrors.push('api.ipify.org: invalid IP response');
+            }
+          } else {
+            attemptErrors.push(`api.ipify.org: HTTP ${resIpify.status}`);
+            if (resIpify.status === 407) throw new Error('HTTP 407 Proxy Authentication Failed');
+          }
+        } catch (eIpify) {
+          lastError = eIpify;
+          attemptErrors.push(`api.ipify.org: ${(eIpify && eIpify.message) || 'error'}`);
+          if (classifyProxyError(eIpify).status === 'AUTH_FAILED' || classifyProxyError(eIpify).status === 'CONNECTION_REFUSED') {
+            throw eIpify;
+          }
         }
       }
 
@@ -606,6 +657,7 @@ async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {
           if (res2.status >= 200 && res2.status < 300) {
             const j2 = JSON.parse(res2.body);
             if (j2 && j2.ip && !j2.error) {
+              usedEndpoint = 'ipapi.co';
               info = {
                 ip: j2.ip,
                 cc: j2.country_code,
@@ -614,20 +666,26 @@ async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {
                 lat: j2.latitude,
                 lon: j2.longitude,
               };
+            } else {
+              attemptErrors.push(`ipapi.co: ${(j2 && (j2.reason || j2.message)) || 'invalid IP response'}`);
             }
+          } else {
+            attemptErrors.push(`ipapi.co: HTTP ${res2.status}`);
           }
         } catch (e2) {
           lastError = e2;
+          attemptErrors.push(`ipapi.co: ${(e2 && e2.message) || 'error'}`);
         }
       }
 
       if (!info) {
-        for (const ipUrl of IP_PROBE_URLS) {
+        for (const ipUrl of IP_PROBE_URLS.slice(1)) {
           try {
             const res3 = await httpsGetViaProxy(probeProxy, ipUrl, creds, timeoutMs);
             if (res3.status >= 200 && res3.status < 300) {
               const rawIp = parseExitIpFromResponse(res3.body);
               if (rawIp) {
+                usedEndpoint = new URL(ipUrl).hostname;
                 info = { ip: rawIp, cc: proxy.country || 'US' };
                 break;
               }
@@ -639,7 +697,7 @@ async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {
       }
 
       if (!info || !info.ip) {
-        throw lastError || new Error('Failed to resolve exit IP');
+        throw new Error(formatVerifyFailureReason(lastError, 'ipwho.is -> api.ipify.org -> ipapi.co', attemptErrors.slice(-3)));
       }
 
       const exitIp = String(info.ip).trim();
@@ -660,18 +718,19 @@ async function verifyExitIpAndRegion(proxy, sessionId, timeoutMs = 22000) {
         lon: Number.isFinite(lonNum) && info.lon !== null && info.lon !== '' ? lonNum : reg.lon,
         username: creds.username,
         password: creds.password,
+        verifyEndpoint: usedEndpoint || 'ipwho.is',
         detectedProtocol: proto !== primaryProto ? proto : undefined,
       };
     } catch (err) {
       lastError = err;
       const cls = classifyProxyError(err);
       if (cls.status === 'AUTH_FAILED' || cls.status === 'CONNECTION_REFUSED' || String(err.message || '').includes('Rejected private')) {
-        throw err;
+        throw new Error(formatVerifyFailureReason(err, 'ipwho.is -> api.ipify.org -> ipapi.co'));
       }
     }
   }
 
-  throw lastError || new Error('Failed to verify exit IP');
+  throw new Error(formatVerifyFailureReason(lastError, 'ipwho.is -> api.ipify.org -> ipapi.co', attemptErrors.slice(-3)));
 }
 
 function isBlockedExfiltrationUrl(urlStr, isProxyMode = false) {
@@ -893,6 +952,7 @@ module.exports = {
   parseExitIpFromResponse,
   getFallbackProtocols,
   testProxyProfile,
+  formatVerifyFailureReason,
   verifyExitIpAndRegion,
   checkCandidatesWithRetry,
   isBlockedExfiltrationUrl,

@@ -1162,11 +1162,16 @@
         e.stopPropagation();
         const picked = tabs.find((x) => x.id === b.dataset.tid) || curTab;
         const zoneClock = picked ? formatZoneClock(picked.timezone) : '';
+        const verifyTime = picked && picked.lastVerifyAtMs ? new Date(picked.lastVerifyAtMs).toLocaleTimeString() : 'Never';
         const items = [
           ['Session Status', curSes.status],
           ['Tab / Mode', picked ? `${picked.title} · ${picked.ipState || 'DIRECT'}` : '-'],
           ['Routing Summary', picked ? formatTabProxyLabel(picked) : 'DIRECT'],
           ['Verified Exit IP', picked ? `${picked.exitIp} (${picked.country || '-'})` : '-'],
+          ['Verify Path', picked ? (picked.verifyPath || 'Pending') : '-'],
+          ['Verify Endpoint', picked ? (picked.verifyEndpoint || 'None yet') : '-'],
+          ['Last Verify Attempt', verifyTime],
+          ['Verify Errors', picked && picked.verifyError ? picked.verifyError : 'None'],
           ['DNS & WebRTC Policy', 'disable_non_proxied_udp + AsyncDns OFF'],
           ['Timezone / Local Time', picked ? `${zoneClock ? `${zoneClock} · ` : ''}${picked.timezone} · ${picked.locale}` : '-'],
           ['Tab / Session Data', `${picked ? formatBytesShort(picked.dataBytes) : '0 B'} / ${formatBytesShort(curSes.dataBytes)}`],
@@ -1203,10 +1208,15 @@
     el.querySelectorAll('.btn-ses-privacy').forEach((b) => b.onclick = () => runLiveViewerAction('inspect'));
     el.querySelectorAll('.btn-ses-netdiag').forEach((b) => {
       b.onclick = () => {
+        const verifyTime = curTab && curTab.lastVerifyAtMs ? new Date(curTab.lastVerifyAtMs).toLocaleTimeString() : 'Never';
         const items = [
           ['Session Status', curSes.status],
           ['Routing Summary', curTab ? formatTabProxyLabel(curTab) : 'DIRECT'],
           ['Verified Exit IP', curTab ? `${curTab.exitIp} (${curTab.country || '-'})` : '-'],
+          ['Verify Path', curTab ? (curTab.verifyPath || 'Pending') : '-'],
+          ['Verify Endpoint', curTab ? (curTab.verifyEndpoint || 'None yet') : '-'],
+          ['Last Verify Attempt', verifyTime],
+          ['Verify Errors', curTab && curTab.verifyError ? curTab.verifyError : 'None'],
           ['DNS & WebRTC Policy', 'disable_non_proxied_udp + AsyncDns OFF'],
           ['Timezone / Locale', curTab ? `${curTab.timezone} · ${curTab.locale}` : '-'],
           ['Total Session Data', formatBytesShort(curSes.dataBytes)],
@@ -1537,7 +1547,8 @@
             return `<div class="env-cell"><div class="card-head-row"><strong>${escapeHtml(c.title)}</strong><span class="badge ${cls}">${escapeHtml(c.status)}</span></div><div class="muted">${escapeHtml(c.detail)}</div></div>`;
           }).join('')}</div>`
         : `<div class="env-grid small-mt">
-            <div class="env-cell"><div class="card-head-row"><strong>Exit IP</strong><span class="badge ${tab.exitIp && !tab.exitIp.includes('Verify') ? 'green' : 'amber'}">${tab.exitIp && !tab.exitIp.includes('Verify') ? escapeHtml(tab.exitIp) : 'PENDING'}</span></div><div class="muted">${escapeHtml(tab.country || '-')} · ${escapeHtml(formatTabProxyLabel(tab))}</div></div>
+            <div class="env-cell"><div class="card-head-row"><strong>Exit IP</strong><span class="badge ${tab.exitIp && !tab.exitIp.includes('Verify') && !tab.exitIp.includes('Blocked') ? 'green' : (tab.verifyError ? 'red' : 'amber')}">${tab.exitIp && !tab.exitIp.includes('Verify') ? escapeHtml(tab.exitIp) : 'PENDING'}</span></div><div class="muted">${escapeHtml(tab.country || '-')} · ${escapeHtml(formatTabProxyLabel(tab))}</div><div class="muted">${escapeHtml(tab.verifyPath || 'Pending')} (${escapeHtml(tab.verifyEndpoint || 'none')})</div></div>
+            <div class="env-cell"><div class="card-head-row"><strong>Verify Details</strong><span class="badge ${tab.verifyError ? 'red' : 'green'}">${tab.verifyError ? 'ERROR' : 'OK'}</span></div><div class="muted">${escapeHtml(tab.verifyError || (tab.lastVerifyAtMs ? `Checked ${new Date(tab.lastVerifyAtMs).toLocaleTimeString()}` : 'Not verified yet'))}</div></div>
             <div class="env-cell"><div class="card-head-row"><strong>Timezone / Locale</strong><span class="badge ${tab.timezone ? 'green' : 'amber'}">${tab.timezone ? 'SET' : 'PENDING'}</span></div><div class="muted">${escapeHtml(tab.timezone || '-')} · ${escapeHtml(tab.locale || '-')}</div></div>
             <div class="env-cell"><div class="card-head-row"><strong>Live Leak Audit</strong><span class="badge amber">PENDING</span></div><div class="muted">Click "Run Live Tab Checks" above to probe WebRTC/DNS/Navigator/Battery.</div></div>
           </div>`;

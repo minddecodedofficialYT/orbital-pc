@@ -797,3 +797,17 @@ test('parseFlexibleProxyInput supports pipe delimiters, SOCKS4, and auth-free li
   assert.equal(p3.username, 'user2');
   assert.equal(p3.password, 'pass2');
 });
+
+test('formatVerifyFailureReason surfaces exact auth, timeout, and endpoint fallback errors', () => {
+  const { formatVerifyFailureReason } = require('../src/main/proxyEngine');
+  const authMsg = formatVerifyFailureReason(new Error('HTTP 407 Proxy Authentication Failed'), 'ipwho.is', ['ipwho.is: HTTP 407']);
+  assert.ok(authMsg.includes('auth rejected (407'), authMsg);
+  assert.ok(authMsg.includes('ipwho.is: HTTP 407'), authMsg);
+
+  const timeoutMsg = formatVerifyFailureReason(new Error('Timeout after 22000ms'), 'ipwho.is -> api.ipify.org -> ipapi.co', ['ipwho.is: Timeout']);
+  assert.ok(timeoutMsg.includes('Timeout after 22000ms'), timeoutMsg);
+  assert.ok(timeoutMsg.includes('ipwho.is: Timeout'), timeoutMsg);
+
+  const unreachableMsg = formatVerifyFailureReason(null, 'ipwho.is -> api.ipify.org -> ipapi.co', []);
+  assert.ok(unreachableMsg.includes('ipwho.is -> api.ipify.org -> ipapi.co unreachable'), unreachableMsg);
+});

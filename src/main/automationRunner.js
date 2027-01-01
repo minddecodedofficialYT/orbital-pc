@@ -891,6 +891,10 @@ class AutomationRunner {
       viewportLabel: category === 'DESKTOP' ? 'Desktop 1280px' : (category === 'TABLET' ? 'Tablet 800px' : 'Mobile 410px'),
       dataBytes: 0,
       currentUrl: targetUrl,
+      lastVerifyAtMs: 0,
+      verifyEndpoint: '',
+      verifyPath: proxyCandidate ? 'Pending proxy check' : 'DIRECT',
+      verifyError: '',
       stepLabel: proxyCandidate ? 'Verifying proxy exit IP before loading target page...' : 'Launching isolated browser profile...',
     };
     session.tabs.push(tabEntry);
@@ -908,41 +912,54 @@ class AutomationRunner {
       if (proxyCandidate) {
         const proxySessId = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
         let verified = null;
+        let lastVerifyFailure = '';
         const maxVerifyTries = proxyCandidate.section === 'MY_ROTATING' ? 3 : 2;
         for (let attempt = 1; attempt <= maxVerifyTries; attempt++) {
           if (session.stopped) return { ok: false, reason: 'stopped' };
+          tabEntry.lastVerifyAtMs = Date.now();
           try {
             const trySessId = attempt === 1 ? proxySessId : crypto.randomUUID().replace(/-/g, '').slice(0, 10);
             const res = await verifyExitIpAndRegion(proxyCandidate, trySessId);
             if (isPrivateOrLocalIp(res.exitIp)) {
-              this.pushSessionLog(session, `Tab ${tabIndex + 1}: rejected private/local exit IP ${res.exitIp}`);
+              lastVerifyFailure = `Rejected private/local exit IP ${res.exitIp}`;
+              this.pushSessionLog(session, `Tab ${tabIndex + 1}: ${lastVerifyFailure}`);
               continue;
             }
             if (this.isExitIpActiveInOtherTab(session, res.exitIp, tabEntry.id)) {
-              this.pushSessionLog(session, `Tab ${tabIndex + 1}: exit IP ${res.exitIp} already active in parallel tab, retrying fresh IP...`);
+              lastVerifyFailure = `Exit IP ${res.exitIp} already active in parallel tab`;
+              this.pushSessionLog(session, `Tab ${tabIndex + 1}: ${lastVerifyFailure}, retrying fresh IP...`);
               if (proxyCandidate.section !== 'MY_ROTATING') break;
               continue;
             }
             const remMs = this.store.getIpCooldownRemainingMs(res.exitIp, targetUrl);
             if (remMs > 0) {
-              this.pushSessionLog(session, `Tab ${tabIndex + 1}: exit IP ${res.exitIp} in 24h cooldown for ${normalizeSiteDomain(targetUrl)}, retrying...`);
+              const availHhMm = new Date(Date.now() + remMs).toTimeString().slice(0, 5);
+              lastVerifyFailure = `Exit IP ${res.exitIp} in 24h cooldown for ${normalizeSiteDomain(targetUrl)} (available after ${availHhMm})`;
+              this.pushSessionLog(session, `Tab ${tabIndex + 1}: ${lastVerifyFailure}, retrying...`);
               continue;
             }
             verified = res;
             break;
           } catch (vErr) {
-            this.pushSessionLog(session, `Tab ${tabIndex + 1}: verify attempt ${attempt} failed (${vErr.message})`);
+            lastVerifyFailure = (vErr && vErr.message) ? String(vErr.message) : 'Exit IP check failed';
+            this.pushSessionLog(session, `Tab ${tabIndex + 1}: verify attempt ${attempt} failed (${lastVerifyFailure})`);
             if (attempt < maxVerifyTries) await sleep(1500);
           }
         }
         if (!verified) {
+          const finalReason = lastVerifyFailure || 'Exit IP verify failed: no reachable IP returned';
           this.store.markProxyFailedOnSite(proxyCandidate.id, targetUrl);
           tabEntry.status = 'Proxy Verify Failed';
           tabEntry.exitIp = 'Blocked (Fail-Closed)';
+          tabEntry.ipState = 'FAILED';
+          tabEntry.verifyEndpoint = 'ipwho.is -> api.ipify.org -> ipapi.co';
+          tabEntry.verifyPath = 'Native verify failed';
+          tabEntry.verifyError = finalReason;
+          tabEntry.stepLabel = finalReason;
           session.errors += 1;
-          this.recordErrorLog(`Tab ${tabIndex + 1} (${proxyCandidate.profileName})`, 'Proxy exit IP verification failed / duplicate / cooled down');
+          this.recordErrorLog(`Tab ${tabIndex + 1} (${proxyCandidate.profileName})`, finalReason);
           this.emitUpdate(this.getPublicSnapshot());
-          return { ok: false, failedProxyId: proxyCandidate.id, reason: 'Proxy exit IP verify failed / duplicate / cooled down' };
+          return { ok: false, failedProxyId: proxyCandidate.id, reason: finalReason };
         }
         verifiedIp = verified.exitIp;
         session.activeExitIps.set(tabEntry.id, verifiedIp);
@@ -956,6 +973,9 @@ class AutomationRunner {
         };
         tabEntry.exitIp = verifiedIp;
         tabEntry.ipState = 'VERIFIED';
+        tabEntry.verifyEndpoint = verified.verifyEndpoint || 'ipwho.is';
+        tabEntry.verifyPath = 'Verified via native proxy check';
+        tabEntry.verifyError = '';
         tabEntry.country = verified.countryCode;
         tabEntry.timezone = region.timezone || '';
         tabEntry.locale = region.locale || '';
@@ -1632,19 +1652,45 @@ class AutomationRunner {
     let checked = 0;
     for (const item of s.liveTabs.values()) {
       checked += 1;
+      item.tabEntry.lastVerifyAtMs = Date.now();
       try {
         const res = await item.page.evaluate(async () => {
-          try {
-            const r = await fetch('https://api.ipify.org?format=json', { cache: 'no-store' });
-            const j = await r.json();
-            return j && j.ip ? String(j.ip) : '';
-          } catch {
-            return '';
+          const eps = [
+            { n: 'ipwho.is', u: 'https://ipwho.is/' },
+            { n: 'api.ipify.org', u: 'https://api.ipify.org?format=json' },
+            { n: 'ipapi.co', u: 'https://ipapi.co/json/' },
+          ];
+          const errs = [];
+          for (const ep of eps) {
+            const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const tid = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch {} }, 8000) : null;
+            try {
+              const r = await fetch(ep.u, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+              if (tid) clearTimeout(tid);
+              if (!r.ok) { errs.push(`${ep.n}: HTTP ${r.status}`); continue; }
+              const j = await r.json();
+              if (j && j.ip && j.success !== false && !j.error) {
+                return { ok: true, ip: String(j.ip), endpoint: ep.n };
+              }
+              errs.push(`${ep.n}: ${(j && (j.message || j.reason)) || 'invalid JSON'}`);
+            } catch (e) {
+              if (tid) clearTimeout(tid);
+              errs.push(`${ep.n}: ${(e && e.message) || 'fetch error'}`);
+            }
           }
-        }).catch(() => '');
-        if (res) {
-          item.tabEntry.exitIp = res;
-          item.verifiedIp = res;
+          return { ok: false, error: errs.join(' | ') };
+        }).catch((e) => ({ ok: false, error: (e && e.message) || 'evaluate failed' }));
+        if (res && res.ok && res.ip) {
+          item.tabEntry.exitIp = res.ip;
+          item.tabEntry.verifyEndpoint = res.endpoint || 'ipwho.is';
+          item.tabEntry.verifyPath = 'Verified via Chromium fetch';
+          item.tabEntry.verifyError = '';
+          item.verifiedIp = res.ip;
+        } else if (res && res.error) {
+          item.tabEntry.verifyEndpoint = 'ipwho.is -> api.ipify.org -> ipapi.co';
+          item.tabEntry.verifyPath = 'Chromium fetch failed';
+          item.tabEntry.verifyError = res.error;
+          this.recordErrorLog(`${item.tabEntry.title}`, `Chromium Exit IP check failed: ${res.error}`);
         }
       } catch {}
     }
