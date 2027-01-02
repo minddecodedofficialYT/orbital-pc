@@ -610,23 +610,45 @@ class AutomationRunner {
     (async () => {
       try {
         const visible = rawSpec.visibleBrowser !== undefined ? Boolean(rawSpec.visibleBrowser) : Boolean(settings.visibleBrowser);
-        session.browser = await chromium.launch({
-          executablePath: browserInfo.path,
-          headless: !visible,
-          args: [
-            '--disable-blink-features=AutomationControlled',
-            '--no-default-browser-check',
-            '--no-first-run',
-            '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-            '--enforce-webrtc-ip-minimum-interfaces',
-            '--disable-background-networking',
-            '--dns-prefetch-disable',
-            '--disable-features=AsyncDns',
-            '--disable-background-timer-throttling',
-            '--disable-renderer-backgrounding',
-            '--disable-backgrounding-occluded-windows',
-          ],
-        });
+        const launchArgs = [
+          '--disable-blink-features=AutomationControlled',
+          '--no-default-browser-check',
+          '--no-first-run',
+          '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+          '--enforce-webrtc-ip-minimum-interfaces',
+          '--disable-background-networking',
+          '--dns-prefetch-disable',
+          '--disable-features=AsyncDns',
+          '--disable-background-timer-throttling',
+          '--disable-renderer-backgrounding',
+          '--disable-backgrounding-occluded-windows',
+        ];
+        if (!visible && browserInfo.headlessPath) {
+          session.browser = await chromium.launch({
+            executablePath: browserInfo.headlessPath,
+            headless: true,
+            args: launchArgs,
+          });
+        } else {
+          try {
+            session.browser = await chromium.launch({
+              executablePath: browserInfo.path,
+              headless: !visible,
+              args: launchArgs,
+            });
+          } catch (launchErr) {
+            if (!visible) {
+              this.pushSessionLog(session, `Primary headless launch fallback (${launchErr.message}); trying --headless=new...`);
+              session.browser = await chromium.launch({
+                executablePath: browserInfo.path,
+                headless: true,
+                args: ['--headless=new', ...launchArgs],
+              });
+            } else {
+              throw launchErr;
+            }
+          }
+        }
 
         const autoRestartCycle = Boolean(rawSpec.autoRestartCycle);
         const maxCycles = (autoMode || autoRestartCycle) ? Math.max(1, Number(rawSpec.autoCycles || 5)) : 1;
@@ -915,7 +937,7 @@ class AutomationRunner {
         let verified = null;
         let lastVerifyFailure = '';
         const isRotProxy = isRotatingProxyProfile(proxyCandidate);
-        const maxVerifyTries = isRotProxy ? 3 : 2;
+        const maxVerifyTries = isRotProxy ? 4 : 2;
         for (let attempt = 1; attempt <= maxVerifyTries; attempt++) {
           if (session.stopped) return { ok: false, reason: 'stopped' };
           tabEntry.lastVerifyAtMs = Date.now();
@@ -1014,9 +1036,10 @@ class AutomationRunner {
           this.store.addOrUpdateProxy({ ...proxyCandidate, protocol: verified.detectedProtocol });
         }
         const protoScheme = String(verified.detectedProtocol || proxyCandidate.protocol || 'HTTP').toLowerCase();
-        if (protoScheme === 'socks5' || protoScheme === 'socks4') {
-          // Chromium/Playwright natively fails authenticated SOCKS5/SOCKS4a proxies (`ERR_SOCKS_CONNECTION_FAILED`).
-          // Route through our per-tab strictly-loopback HTTP-CONNECT -> SOCKS5/SOCKS4a auth bridge!
+        const hasCreds = Boolean(verified.username || verified.password);
+        if (protoScheme === 'socks5' || protoScheme === 'socks4' || protoScheme === 'https' || hasCreds) {
+          // Route SOCKS5/SOCKS4/HTTPS and authenticated/session-rotating HTTP proxies through
+          // our per-tab strictly-loopback bridge so Playwright never collides or drops rotating 407 auth.
           tabRelay = await startLocalProxyRelay({
             proxy: { ...proxyCandidate, protocol: protoScheme.toUpperCase() },
             creds: {
@@ -1027,9 +1050,7 @@ class AutomationRunner {
           proxyLaunchConfig = { server: tabRelay.serverUrl };
         } else {
           proxyLaunchConfig = {
-            server: `${protoScheme === 'https' ? 'https' : 'http'}://${proxyCandidate.host}:${proxyCandidate.port}`,
-            username: verified.username || undefined,
-            password: verified.password || undefined,
+            server: `http://${proxyCandidate.host}:${proxyCandidate.port}`,
           };
         }
         // Mark exit IP used on this website for 24h cooldown rule

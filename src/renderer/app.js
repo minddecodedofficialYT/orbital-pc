@@ -7,6 +7,7 @@
   // Navigation & Proxy state
   let activeProxySection = 'MY_PROXY';
   let activeMyFilter = 'MY_ROTATING';
+  let activeAutoRoutingTab = null; // 'MY_ROTATING' | 'MY_FIXED' | 'FREE' | 'OTHER:<folder>'
   let activeFreeFilter = 'ACTIVE';
   let selectedSingleProxyId = null;
   let routingMode = 'AUTO'; // AUTO | DIRECT
@@ -810,6 +811,7 @@
       $('btn-clear-single-proxy').classList.add('hidden');
     }
 
+    renderAutomationRoutingProxies(proxies, state.otherIpFolders || ['Other IP']);
     renderOrganicCard(state.organicConfig || {});
     renderModesAndWorkflows();
     renderProxyScreen();
@@ -880,6 +882,109 @@
     const curVal = selectedId || sel.value || (list[0] ? list[0].id : '');
     sel.innerHTML = list.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${p.category} · ${p.width}×${p.height})</option>`).join('');
     if (curVal) sel.value = curVal;
+  }
+
+  function renderAutomationRoutingProxies(proxies, folders) {
+    const tabsEl = $('auto-routing-view-tabs');
+    const listEl = $('auto-routing-proxy-list');
+    if (!tabsEl || !listEl) return;
+
+    const rotList = proxies.filter((p) => p.section === 'MY_ROTATING');
+    const fixList = proxies.filter((p) => p.section === 'MY_FIXED');
+    const freeList = proxies.filter((p) => p.section === 'FREE' && p.lastTestStatus !== 'BLACKLISTED');
+    const tabDefs = [
+      { id: 'MY_ROTATING', label: `My Rotating (${rotList.length})`, items: rotList },
+      { id: 'MY_FIXED', label: `My Fixed / Sticky (${fixList.length})`, items: fixList },
+      { id: 'FREE', label: `Free Proxy (${freeList.length})`, items: freeList },
+      ...folders.map((f) => {
+        const items = proxies.filter((p) => p.section === 'OTHER_IP' && (p.folderName || 'Other IP') === f);
+        return { id: `OTHER:${f}`, label: `${f} (${items.length})`, items };
+      }),
+    ];
+
+    if (!activeAutoRoutingTab || !tabDefs.some((t) => t.id === activeAutoRoutingTab)) {
+      const firstNonEmpty = tabDefs.find((t) => t.items.length > 0);
+      activeAutoRoutingTab = firstNonEmpty ? firstNonEmpty.id : 'MY_ROTATING';
+    }
+
+    tabsEl.innerHTML = tabDefs.map((t) =>
+      `<button type="button" class="subtab-btn ${activeAutoRoutingTab === t.id ? 'active' : ''}" data-artab="${escapeHtml(t.id)}">${escapeHtml(t.label)}</button>`
+    ).join('');
+    tabsEl.querySelectorAll('.subtab-btn').forEach((b) => {
+      b.onclick = () => {
+        activeAutoRoutingTab = b.dataset.artab;
+        renderAutomationRoutingProxies(proxies, folders);
+      };
+    });
+
+    const activeDef = tabDefs.find((t) => t.id === activeAutoRoutingTab) || tabDefs[0];
+    const items = activeDef ? activeDef.items : [];
+    if (!items.length) {
+      listEl.innerHTML = `<div class="muted" style="padding:10px 12px;">Is section mein abhi koi proxy nahi hai. Neeche <strong>+ Add Proxy</strong> ya <strong>Bulk Add</strong> se add karein.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = items.map((p) => {
+      const isSel = selectedSingleProxyId === p.id;
+      const badgeCls = p.lastTestStatus === 'REACHABLE' ? 'green' : (p.lastTestStatus === 'UNTESTED' ? 'amber' : 'red');
+      const statusText = p.lastLatencyMs ? `${p.lastTestStatus} (${p.lastLatencyMs}ms)` : p.lastTestStatus;
+      const tplBadge = p.sessionUsernameTemplate ? '<span class="badge">Session Template</span>' : '';
+      const disabledBadge = !p.enabled ? '<span class="badge red">Disabled</span>' : '';
+      const canEdit = p.source !== 'SERVER_FREE';
+      return `
+        <div class="proxy-row ${isSel ? 'selected' : ''}" data-arpid="${escapeHtml(p.id)}" style="cursor:pointer;">
+          <div style="min-width:0;">
+            <strong>${escapeHtml(p.profileName)}</strong>
+            <span class="badge">${escapeHtml(p.protocol || 'HTTP')}</span>
+            ${tplBadge}
+            ${disabledBadge}
+            ${isSel ? '<span class="badge green">Single Proxy</span>' : ''}
+            <div class="muted">${escapeHtml(formatProxySubtitle(p))}</div>
+          </div>
+          <div class="row-gap">
+            <span class="badge ${badgeCls}">${escapeHtml(statusText)}</span>
+            <button type="button" class="btn-soft sm btn-ar-test" data-pid="${escapeHtml(p.id)}">Test</button>
+            ${canEdit ? `<button type="button" class="btn-soft sm btn-ar-edit" data-pid="${escapeHtml(p.id)}">Edit</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.proxy-row').forEach((row) => {
+      row.onclick = (e) => {
+        if (e.target.closest('button')) return;
+        const pid = row.dataset.arpid;
+        selectedSingleProxyId = (selectedSingleProxyId === pid) ? null : pid;
+        renderAll();
+        showToast(selectedSingleProxyId ? 'Single proxy selected' : 'Returned to Auto Pool');
+      };
+    });
+    listEl.querySelectorAll('.btn-ar-test').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        btn.textContent = 'Testing...';
+        btn.disabled = true;
+        try {
+          const res = await Promise.race([
+            api.testProxy(btn.dataset.pid),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('Test timeout (18s)')), 18000)),
+          ]);
+          showToast(`${res.status}: ${res.message}`);
+        } catch (err) {
+          showToast(`Test error: ${err && err.message ? err.message : err}`);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Test';
+        }
+      };
+    });
+    listEl.querySelectorAll('.btn-ar-edit').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const target = proxies.find((x) => x.id === btn.dataset.pid);
+        if (target) openAddProxyModal(target);
+      };
+    });
   }
 
   function renderProxyScreen() {

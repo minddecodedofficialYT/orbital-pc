@@ -876,3 +876,52 @@ test('visibleBrowser defaults to false (inside-app only) and sessionUsernameTemp
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('localProxyRelay forwards plain HTTP with Basic Proxy-Authorization and headlessShell detection works', async () => {
+  const net = require('net');
+  const { startLocalProxyRelay } = require('../src/main/localProxyRelay');
+  const { findHeadlessShellExeRecursive } = require('../src/main/browserFinder');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-pc-headless-'));
+  try {
+    const shellDir = path.join(tmpDir, 'chromium_headless_shell-1260', 'chrome-headless-shell-win64');
+    fs.mkdirSync(shellDir, { recursive: true });
+    const bin = process.platform === 'win32' ? 'chrome-headless-shell.exe' : 'chrome-headless-shell';
+    const fakeShell = path.join(shellDir, bin);
+    fs.writeFileSync(fakeShell, '');
+    assert.equal(findHeadlessShellExeRecursive(tmpDir, 4), fakeShell);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  let capturedReq = '';
+  const fakeHttpProxy = net.createServer((sock) => {
+    sock.once('data', (chunk) => {
+      capturedReq = chunk.toString('latin1');
+      sock.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK');
+      sock.end();
+    });
+  });
+  await new Promise((r) => fakeHttpProxy.listen(0, '127.0.0.1', r));
+  const relay = await startLocalProxyRelay({
+    proxy: { protocol: 'HTTP', host: '127.0.0.1', port: fakeHttpProxy.address().port },
+    creds: { username: 'myuser-sessid-abc123', password: 'secret' },
+  });
+  try {
+    const body = await new Promise((resolve, reject) => {
+      const c = net.createConnection({ host: '127.0.0.1', port: relay.port }, () => {
+        c.write('GET http://example.com/test HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n');
+      });
+      let out = '';
+      c.on('data', (d) => { out += d.toString('latin1'); });
+      c.on('end', () => resolve(out));
+      c.on('error', reject);
+    });
+    assert.ok(body.includes('200 OK'));
+    const expectedB64 = Buffer.from('myuser-sessid-abc123:secret').toString('base64');
+    assert.ok(capturedReq.includes(`Proxy-Authorization: Basic ${expectedB64}`));
+  } finally {
+    await relay.close();
+    await new Promise((r) => fakeHttpProxy.close(r));
+  }
+});

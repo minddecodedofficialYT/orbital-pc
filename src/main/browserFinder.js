@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
-function findChromeExeRecursive(dir, maxDepth = 4) {
+function findNamedBinaryRecursive(dir, targetNames, maxDepth = 4) {
   if (!dir || maxDepth < 0 || !fs.existsSync(dir)) return '';
   let entries;
   try {
@@ -12,19 +12,31 @@ function findChromeExeRecursive(dir, maxDepth = 4) {
   } catch {
     return '';
   }
-  const targetNames = process.platform === 'win32' ? ['chrome.exe'] : ['chrome'];
+  const want = new Set(targetNames.map((n) => n.toLowerCase()));
   for (const entry of entries) {
-    if (entry.isFile() && targetNames.includes(entry.name.toLowerCase())) {
+    if (entry.isFile() && want.has(entry.name.toLowerCase())) {
       return path.join(dir, entry.name);
     }
   }
   for (const entry of entries) {
     if (entry.isDirectory()) {
-      const hit = findChromeExeRecursive(path.join(dir, entry.name), maxDepth - 1);
+      const hit = findNamedBinaryRecursive(path.join(dir, entry.name), targetNames, maxDepth - 1);
       if (hit) return hit;
     }
   }
   return '';
+}
+
+function findChromeExeRecursive(dir, maxDepth = 4) {
+  const targetNames = process.platform === 'win32' ? ['chrome.exe'] : ['chrome'];
+  return findNamedBinaryRecursive(dir, targetNames, maxDepth);
+}
+
+function findHeadlessShellExeRecursive(dir, maxDepth = 4) {
+  const targetNames = process.platform === 'win32'
+    ? ['chrome-headless-shell.exe', 'headless_shell.exe']
+    : ['chrome-headless-shell', 'headless_shell'];
+  return findNamedBinaryRecursive(dir, targetNames, maxDepth);
 }
 
 function findDedicatedBundledBrowser() {
@@ -34,8 +46,14 @@ function findDedicatedBundledBrowser() {
   ].filter(Boolean);
   for (const r of roots) {
     const exe = findChromeExeRecursive(r, 4);
-    if (exe && fs.existsSync(exe)) {
-      return { label: 'Orbital Dedicated Chromium (Isolated)', path: exe, kind: 'BUNDLED' };
+    const headlessExe = findHeadlessShellExeRecursive(r, 4);
+    if ((exe && fs.existsSync(exe)) || (headlessExe && fs.existsSync(headlessExe))) {
+      return {
+        label: 'Orbital Dedicated Chromium (Isolated)',
+        path: (exe && fs.existsSync(exe)) ? exe : headlessExe,
+        headlessPath: (headlessExe && fs.existsSync(headlessExe)) ? headlessExe : '',
+        kind: 'BUNDLED',
+      };
     }
   }
   return null;
@@ -126,6 +144,7 @@ function installPlaywrightChromium(onProgress) {
 
 module.exports = {
   findChromeExeRecursive,
+  findHeadlessShellExeRecursive,
   findDedicatedBundledBrowser,
   detectAvailableBrowser,
   installPlaywrightChromium,

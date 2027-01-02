@@ -1,6 +1,7 @@
 'use strict';
 
 const net = require('net');
+const tls = require('tls');
 const { openTunnelSocket } = require('./proxyEngine');
 
 /**
@@ -68,6 +69,59 @@ function startLocalProxyRelay({ proxy, creds = {} }) {
           const targetHost = parsedUrl.hostname;
           const targetPort = Number(parsedUrl.port) || (parsedUrl.protocol === 'https:' ? 443 : 80);
           const pathWithQuery = `${parsedUrl.pathname || '/'}${parsedUrl.search || ''}`;
+          const upProto = String((proxy && proxy.protocol) || 'HTTP').toUpperCase();
+
+          if (upProto === 'HTTP' || upProto === 'HTTPS') {
+            const upstream = await new Promise((resolveUp, rejectUp) => {
+              const rawUp = net.createConnection({
+                host: String(proxy.host || '').trim(),
+                port: Number(proxy.port),
+                autoSelectFamily: true,
+                autoSelectFamilyAttemptTimeout: 300,
+              });
+              rawUp.setTimeout(15000, () => {
+                try { rawUp.destroy(); } catch {}
+                rejectUp(new Error('Upstream HTTP proxy connect timeout'));
+              });
+              rawUp.on('error', rejectUp);
+              rawUp.once('connect', () => {
+                if (upProto === 'HTTPS') {
+                  const cleanHost = String(proxy.host || '').trim();
+                  const opts = { socket: rawUp, rejectUnauthorized: false };
+                  if (cleanHost && net.isIP(cleanHost) === 0) opts.servername = cleanHost;
+                  const tUp = tls.connect(opts);
+                  tUp.on('error', rejectUp);
+                  tUp.once('secureConnect', () => {
+                    tUp.setTimeout(0);
+                    resolveUp(tUp);
+                  });
+                } else {
+                  rawUp.setTimeout(0);
+                  resolveUp(rawUp);
+                }
+              });
+            });
+            activeSockets.add(upstream);
+            upstream.on('error', () => cleanupClient());
+            upstream.on('close', () => {
+              activeSockets.delete(upstream);
+              cleanupClient();
+            });
+            const fullTargetUrl = target.includes('://') ? target : `http://${targetHost}:${targetPort}${pathWithQuery}`;
+            const filteredHeaders = lines.slice(1).filter((l) => {
+              const low = l.toLowerCase();
+              return !low.startsWith('proxy-connection:') && !low.startsWith('proxy-authorization:');
+            });
+            const authHeader = (creds.username || creds.password)
+              ? `\r\nProxy-Authorization: Basic ${Buffer.from(`${creds.username || ''}:${creds.password || ''}`).toString('base64')}`
+              : '';
+            const rewritten = `${method} ${fullTargetUrl} ${httpVer}${authHeader}\r\n${filteredHeaders.join('\r\n')}\r\n\r\n`;
+            upstream.write(rewritten, 'latin1');
+            if (extraBytes.length > 0) upstream.write(extraBytes);
+            client.pipe(upstream);
+            upstream.pipe(client);
+            return;
+          }
 
           const upstream = await openTunnelSocket(proxy, targetHost, targetPort, creds, 15000);
           activeSockets.add(upstream);

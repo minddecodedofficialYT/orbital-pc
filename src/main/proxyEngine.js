@@ -548,7 +548,8 @@ function buildFriendlyProxyError(status, rawMessage) {
 
 async function testProxyProfile(proxy, sessionSalt = '') {
   const started = Date.now();
-  const creds = buildEffectiveProxyCredentials(proxy, sessionSalt || `t_${Date.now().toString(36)}`);
+  const cleanSalt = String(sessionSalt || '').replace(/[^a-zA-Z0-9]/g, '') || `t${Date.now().toString(36)}`;
+  const creds = buildEffectiveProxyCredentials(proxy, cleanSalt);
   const rawProto = String(proxy.protocol || 'AUTO').toUpperCase();
   const isAuto = rawProto === 'AUTO' || Boolean(proxy.autoDetectProtocol);
   // Stagger SOCKS5 right behind HTTP (160ms), HTTPS (320ms), and SOCKS4 (480ms) in PARALLEL so pure SOCKS5
@@ -997,7 +998,8 @@ async function checkCandidatesWithRetry(candidates, { maxRounds = 3, onProgress 
     for (let i = 0; i < pending.length && !isStopped(); i += batchSize) {
       const slice = pending.slice(i, i + batchSize);
       await Promise.all(slice.map(async (cand) => {
-        const salt = `pre_${round}_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6)}`;
+        const randHex = Math.random().toString(36).slice(2, 6).replace(/[^a-z0-9]/g, '') || '0a1b';
+        const salt = `pre${round}${Date.now().toString(36)}${randHex}`;
         const res = await testProxyProfile(cand, salt);
         if (res && res.status === 'REACHABLE') {
           workingMap.set(cand.id, cand);

@@ -37,10 +37,10 @@ jobs:
         run: |
           $env:PLAYWRIGHT_BROWSERS_PATH = "$PWD/.bundled-browsers"
           pnpm exec playwright-core install chromium
-          Get-ChildItem -Path "$PWD/.bundled-browsers" -Directory -Filter "chromium_headless_shell-*" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
           $chromeExe = Get-ChildItem -Path "$PWD/.bundled-browsers" -Recurse -Filter "chrome.exe" | Select-Object -First 1
           if (-not $chromeExe) { throw "Bundled chrome.exe not found!" }
-          Write-Host "Bundled Chromium ready at: $($chromeExe.FullName)"
+          $headlessExe = Get-ChildItem -Path "$PWD/.bundled-browsers" -Recurse -Filter "chrome-headless-shell.exe" | Select-Object -First 1
+          Write-Host "Bundled Chromium ready at: $($chromeExe.FullName) (headless shell: $($headlessExe.FullName))"
 
       - name: Build Windows NSIS Setup & Portable EXE
         run: pnpm exec electron-builder --win nsis portable --x64 --publish never
