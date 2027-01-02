@@ -279,7 +279,7 @@
               </div>
               <label class="check-row small-mt"><input id="auto-restart-cycle" type="checkbox" checked /> Auto Restart Cycle (Deep Clean &amp; fresh IP per cycle)</label>
             </div>
-            <label class="check-row small-mt"><input id="auto-visible-browser" type="checkbox" checked /> Show Live Browser Windows</label>
+            <label class="check-row small-mt"><input id="auto-visible-browser" type="checkbox" /> Open External Browser Window (opt — tabs run inside app by default)</label>
           </div>
 
           <!-- 7. TIMING RANGES & HUMAN BEHAVIOR TOGGLES -->
@@ -865,7 +865,7 @@
           </select>
           <button id="btn-sch-open-organic-settings" class="btn-soft sm">⚙ Full Organic Settings</button>
           <label class="tick-chip"><input id="sch-auto-mode" type="checkbox" /> Auto Mode</label>
-          <label class="tick-chip"><input id="sch-visible-browser" type="checkbox" checked /> Show Browser</label>
+          <label class="tick-chip"><input id="sch-visible-browser" type="checkbox" /> External Browser Window</label>
         </div>
 
         <div id="sch-auto-mode-box" class="col-stack hidden">
@@ -950,43 +950,58 @@
 
   <!-- MODAL: ADD / EDIT PROXY -->
   <div id="modal-add-proxy" class="modal hidden">
-    <div class="modal-card">
-      <h3 id="px-modal-title">Add Proxy (Smart Auto-Detect)</h3>
-      <label>Quick Paste Any Proxy Format (Optional)
-        <input id="px-quick-paste" type="text" placeholder="ip:port · ip:port:user:pass · user:pass@ip:port · socks5://..." />
-      </label>
-      <div class="muted" style="font-size:11.5px;margin-top:-4px;">Paste directly — Host, Port, Auth &amp; Protocol (HTTP / HTTPS / SOCKS5) + Country auto-detect ho jayenge.</div>
-      <label>Profile Name (Optional) <input id="px-name" type="text" placeholder="Auto or e.g. StormProxies US" /></label>
-      <div class="form-row">
-        <label>Section
-          <select id="px-section">
-            <option value="MY_ROTATING">My Rotating</option>
-            <option value="MY_FIXED">My Fixed IP / Sticky</option>
-            <option value="FREE">Free Proxy</option>
-            <option value="OTHER_IP">Other IP</option>
-          </select>
+    <div class="modal-card wide">
+      <h3 id="px-modal-title" style="margin:0;">Add Proxy (Smart Auto-Detect)</h3>
+      <div class="modal-scroll">
+        <label>Quick Paste Any Proxy Format (Optional)
+          <input id="px-quick-paste" type="text" placeholder="ip:port · ip:port:user:pass · user:pass@ip:port · socks5://..." />
         </label>
-        <label>Protocol
-          <select id="px-protocol">
-            <option value="AUTO" selected>Auto Detect (Recommended)</option>
-            <option value="HTTP">HTTP</option>
-            <option value="HTTPS">HTTPS</option>
-            <option value="SOCKS5">SOCKS5</option>
-            <option value="SOCKS4">SOCKS4</option>
-          </select>
+        <div class="muted" style="font-size:11.5px;margin-top:-4px;">Paste directly — Host, Port, Auth &amp; Protocol (HTTP / HTTPS / SOCKS5) + Country auto-detect ho jayenge.</div>
+        <label>Profile Name (Optional) <input id="px-name" type="text" placeholder="Auto or e.g. Fusion US" /></label>
+        <div class="form-row">
+          <label>Section
+            <select id="px-section">
+              <option value="MY_ROTATING">My Rotating</option>
+              <option value="MY_FIXED">My Fixed IP / Sticky</option>
+              <option value="FREE">Free Proxy</option>
+              <option value="OTHER_IP">Other IP</option>
+            </select>
+          </label>
+          <label>Protocol
+            <select id="px-protocol">
+              <option value="AUTO" selected>Auto Detect (Recommended)</option>
+              <option value="HTTP">HTTP</option>
+              <option value="HTTPS">HTTPS</option>
+              <option value="SOCKS5">SOCKS5</option>
+              <option value="SOCKS4">SOCKS4</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-row">
+          <label>Host / IP <input id="px-host" type="text" placeholder="resi.fusionproxy.net" /></label>
+          <label>Port <input id="px-port" type="number" placeholder="5390" /></label>
+        </div>
+        <div class="form-row">
+          <label>Username (optional) <input id="px-user" type="text" placeholder="base_username" /></label>
+          <label>Password (optional) <input id="px-pass" type="text" /></label>
+        </div>
+        <label>Session Username Template (optional — rotating proxies like Fusion)
+          <input id="px-session-template" type="text" placeholder="{username}-sessid-{sessionId}-sessTime-3600s" />
         </label>
-      </div>
-      <div class="form-row">
-        <label>Host / IP <input id="px-host" type="text" placeholder="192.151.150.90" /></label>
-        <label>Port <input id="px-port" type="number" placeholder="17051" /></label>
-      </div>
-      <div class="form-row">
-        <label>Username (optional) <input id="px-user" type="text" placeholder="user_session-{session}" /></label>
-        <label>Password (optional) <input id="px-pass" type="text" /></label>
-      </div>
-      <div class="form-row">
-        <label>Country (optional · auto-detect on test) <input id="px-country" type="text" placeholder="Auto or US" maxlength="2" /></label>
-        <label>Other IP Folder <input id="px-folder" type="text" value="Other IP" /></label>
+        <div class="row-gap" style="margin-top:-4px;">
+          <button type="button" id="btn-px-tpl-fusion" class="btn-soft sm">Use Fusion Template</button>
+          <button type="button" id="btn-px-tpl-country" class="btn-soft sm">Fusion + Country</button>
+          <button type="button" id="btn-px-tpl-clear" class="btn-soft sm">Clear Template</button>
+        </div>
+        <div class="muted" style="font-size:11px;margin-top:-4px;">Placeholders: {username}, {sessionId}, {country}, {minutes}. Webshare Free / Fixed IPs mein khali rakhein; Evomi mein automatic password suffix lagta hai.</div>
+        <div class="form-row">
+          <label>Sticky Duration (min) <input id="px-sticky-minutes" type="number" min="1" max="1440" value="60" /></label>
+          <label>Extra Auth Params (opt) <input id="px-extra-auth" type="text" placeholder="e.g. -country-us" /></label>
+        </div>
+        <div class="form-row">
+          <label>Country (optional · auto-detect on test) <input id="px-country" type="text" placeholder="Auto or US" maxlength="2" /></label>
+          <label>Other IP Folder <input id="px-folder" type="text" value="Other IP" /></label>
+        </div>
       </div>
       <div id="px-test-status-box" class="banner-info hidden small-mt"></div>
       <div class="row-gap small-mt">

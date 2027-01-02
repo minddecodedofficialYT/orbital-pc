@@ -8,23 +8,102 @@ const { normalizeSiteDomain } = require('./storage');
 
 const SERVER_FREE_PROXY_URL = 'https://orbital.surajitunseen.in/freeproxy-api.php';
 
+function isProxy001Host(host) {
+  return String(host || '').trim().toLowerCase().endsWith('proxy001.com');
+}
+
+function isEvomiHost(host) {
+  const clean = String(host || '').trim().toLowerCase();
+  return clean === 'evomi.com' || clean.endsWith('.evomi.com');
+}
+
+function substituteSessionPlaceholders(template, { baseUsername = '', sessionId = '', countryCode = '', stickyMinutes = 60 } = {}) {
+  const cleanCountry = String(countryCode || '').trim();
+  const safeMins = String(Math.max(1, Math.min(1440, Number(stickyMinutes || 60) || 60)));
+  return String(template || '')
+    .replace(/\{username\}/gi, String(baseUsername || '').trim())
+    .replace(/\{sessionId\}/gi, String(sessionId || ''))
+    .replace(/\{session\}/gi, String(sessionId || ''))
+    .replace(/\{rand\}/gi, String(sessionId || ''))
+    .replace(/\{country\}/g, cleanCountry.toLowerCase())
+    .replace(/\{COUNTRY\}/g, cleanCountry.toUpperCase())
+    .replace(/\{minutes\}/gi, safeMins);
+}
+
 function buildRotatingUsername(username, sessionId) {
   const base = String(username || '');
   if (!base) return '';
-  if (base.includes('{session}') || base.includes('{rand}')) {
-    return base.replace(/\{session\}/g, sessionId).replace(/\{rand\}/g, sessionId);
+  if (/\{(?:sessionId|session|rand)\}/i.test(base)) {
+    return base
+      .replace(/\{sessionId\}/gi, sessionId)
+      .replace(/\{session\}/gi, sessionId)
+      .replace(/\{rand\}/gi, sessionId);
   }
   if (base.includes('_session-')) return base;
   return base;
 }
 
-function buildEffectiveProxyCredentials(proxy, sessionId) {
-  const username = buildRotatingUsername(proxy.username, sessionId);
-  let password = String(proxy.password || '');
-  if (password.includes('{session}') || password.includes('{rand}')) {
-    password = password.replace(/\{session\}/g, sessionId).replace(/\{rand\}/g, sessionId);
+function buildEffectiveProxyCredentials(proxy = {}, sessionId = '') {
+  const baseUsername = String(proxy.username || '').trim();
+  const basePassword = String(proxy.password || '');
+  const sessionTemplate = String(proxy.sessionUsernameTemplate || '').trim();
+  const countryCode = String(proxy.country || '').trim();
+  const stickyMinutes = Math.max(1, Math.min(1440, Number(proxy.stickyDurationMinutes || 60) || 60));
+  const extraAuthParams = String(proxy.extraAuthParams || '').trim();
+  const cleanHost = String(proxy.host || '').trim().toLowerCase();
+  const cleanSession = String(sessionId || '').trim();
+
+  let username = '';
+  if (isProxy001Host(cleanHost)) {
+    if (baseUsername && !baseUsername.toLowerCase().includes('_custom_zone_') && countryCode.length === 2) {
+      username = `${baseUsername}_custom_zone_${countryCode.toUpperCase()}`;
+    } else {
+      username = baseUsername;
+    }
+  } else if (sessionTemplate) {
+    username = substituteSessionPlaceholders(sessionTemplate, {
+      baseUsername,
+      sessionId: cleanSession,
+      countryCode,
+      stickyMinutes,
+    });
+  } else {
+    username = substituteSessionPlaceholders(buildRotatingUsername(baseUsername, cleanSession), {
+      baseUsername,
+      sessionId: cleanSession,
+      countryCode,
+      stickyMinutes,
+    });
   }
+
+  if (extraAuthParams && !isEvomiHost(cleanHost)) {
+    username = username ? `${username}${extraAuthParams}` : extraAuthParams;
+  }
+
+  let password = substituteSessionPlaceholders(basePassword, {
+    baseUsername,
+    sessionId: cleanSession,
+    countryCode,
+    stickyMinutes,
+  });
+
+  if (isEvomiHost(cleanHost) && password && !/\{(?:sessionId|session|rand)\}/i.test(baseUsername + basePassword) && !/_session-/i.test(basePassword)) {
+    const cleanBasePwd = password
+      .replace(/_country-[a-z]{2}(_session-[a-z0-9]+)?(_lifetime-\d+)?$/i, '')
+      .replace(/_session-[a-z0-9]+(_lifetime-\d+)?$/i, '');
+    const cc = countryCode.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2);
+    const evomiSess = cleanSession.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10).padEnd(6, '0');
+    password = `${cleanBasePwd}${cc.length === 2 ? `_country-${cc}` : ''}_session-${evomiSess}_lifetime-${stickyMinutes}`;
+  }
+
   return { username, password };
+}
+
+function isRotatingProxyProfile(proxy) {
+  if (!proxy) return false;
+  if (proxy.section === 'MY_ROTATING' || proxy.rotationPolicy === 'PER_SESSION') return true;
+  const combined = `${proxy.sessionUsernameTemplate || ''} ${proxy.username || ''} ${proxy.password || ''}`;
+  return /\{(?:sessionId|session|rand)\}/i.test(combined);
 }
 
 function parseHttpStatusCode(statusLine) {
@@ -850,7 +929,7 @@ function buildMixedPoolCandidates(allProxies, routingConfig, targetSiteUrl, stor
   const buckets = new Map();
   for (const p of allProxies) {
     if (!p.enabled) continue;
-    const isRotating = p.section === 'MY_ROTATING';
+    const isRotating = isRotatingProxyProfile(p);
     if (p.section === 'MY_ROTATING' && !allowMyRotating) continue;
     if (p.section === 'MY_FIXED' && !allowMyFixed) continue;
     if (p.section === 'FREE' && (!allowFree || p.lastTestStatus === 'BLACKLISTED')) continue;
@@ -925,7 +1004,7 @@ async function checkCandidatesWithRetry(candidates, { maxRounds = 3, onProgress 
         } else {
           const reason = (res && (res.status || res.message)) || 'TIMEOUT';
           lastFailReason.set(cand.id, `${cand.profileName || cand.host} (${reason})`);
-          if (cand.section === 'MY_ROTATING' || String(reason).includes('TIMEOUT')) {
+          if (isRotatingProxyProfile(cand) || String(reason).includes('TIMEOUT')) {
             nextRetry.push(cand);
           }
         }
@@ -949,6 +1028,7 @@ module.exports = {
   SERVER_FREE_PROXY_URL,
   buildRotatingUsername,
   buildEffectiveProxyCredentials,
+  isRotatingProxyProfile,
   openTunnelSocket,
   httpsGetViaProxy,
   parseExitIpFromResponse,

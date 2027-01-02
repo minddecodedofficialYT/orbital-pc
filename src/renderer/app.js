@@ -619,7 +619,7 @@
     $('sch-tabs').value = String(baseSpec.tabCount || 3);
     if ($('sch-tabs')._syncDotted) $('sch-tabs')._syncDotted();
     $('sch-auto-mode').checked = Boolean(baseSpec.autoMode);
-    $('sch-visible-browser').checked = baseSpec.visibleBrowser !== false;
+    $('sch-visible-browser').checked = Boolean(baseSpec.visibleBrowser);
     $('sch-tab-min').value = String(baseSpec.tabMin || 2);
     $('sch-tab-max').value = String(baseSpec.tabMax || 6);
     $('sch-gap-mode-min').value = String(baseSpec.gapMinMin || 2);
@@ -925,10 +925,11 @@
         ? '<span class="badge amber">Slow</span>'
         : '';
       const canEdit = p.source !== 'SERVER_FREE';
+      const tplBadge = p.sessionUsernameTemplate ? '<span class="badge">Session Template</span>' : '';
       return `
         <div class="proxy-row ${isSel ? 'selected' : ''}" data-pid="${escapeHtml(p.id)}">
           <div>
-            <strong>${escapeHtml(p.profileName)}</strong> <span class="badge">${escapeHtml(p.protocol || 'HTTP')}</span> ${isSel ? '<span class="badge">Selected</span>' : ''} ${slowBadge}
+            <strong>${escapeHtml(p.profileName)}</strong> <span class="badge">${escapeHtml(p.protocol || 'HTTP')}</span> ${tplBadge} ${isSel ? '<span class="badge">Selected</span>' : ''} ${slowBadge}
             <div class="muted">${escapeHtml(formatProxySubtitle(p))}</div>
           </div>
           <div class="row-gap">
@@ -2005,6 +2006,9 @@
     $('px-port').value = existing ? String(existing.port || '') : '';
     $('px-user').value = existing ? (existing.username || '') : '';
     $('px-pass').value = existing ? (existing.password || '') : '';
+    $('px-session-template').value = existing ? (existing.sessionUsernameTemplate || '') : '';
+    $('px-sticky-minutes').value = existing ? String(existing.stickyDurationMinutes || 60) : '60';
+    $('px-extra-auth').value = existing ? (existing.extraAuthParams || '') : '';
     $('px-country').value = existing ? (existing.country || '') : '';
     $('px-folder').value = existing ? (existing.folderName || 'Other IP') : 'Other IP';
     $('px-test-status-box').classList.add('hidden');
@@ -2082,6 +2086,18 @@
     if (!$('px-name').value.trim()) $('px-name').value = `${parsed.host}:${parsed.port}`;
   };
 
+  $('btn-px-tpl-fusion').onclick = () => {
+    $('px-session-template').value = '{username}-sessid-{sessionId}-sessTime-3600s';
+    $('px-section').value = 'MY_ROTATING';
+  };
+  $('btn-px-tpl-country').onclick = () => {
+    $('px-session-template').value = '{username}-country-{country}-sessid-{sessionId}-sessTime-3600s';
+    $('px-section').value = 'MY_ROTATING';
+  };
+  $('btn-px-tpl-clear').onclick = () => {
+    $('px-session-template').value = '';
+  };
+
   async function submitSmartAddProxy(skipTest) {
     const btn = $('btn-save-proxy');
     const forceBtn = $('btn-force-save-proxy');
@@ -2102,6 +2118,9 @@
         port: Number($('px-port').value),
         username: $('px-user').value.trim(),
         password: $('px-pass').value,
+        sessionUsernameTemplate: $('px-session-template').value.trim(),
+        stickyDurationMinutes: Math.max(1, Math.min(1440, Number($('px-sticky-minutes').value || 60) || 60)),
+        extraAuthParams: $('px-extra-auth').value.trim(),
         country: $('px-country').value.trim().toUpperCase(),
         folderName: $('px-folder').value.trim() || 'Other IP',
         skipTest,

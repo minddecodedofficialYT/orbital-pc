@@ -822,3 +822,57 @@ test('isBlockedExfiltrationUrl allows public CSS/JS/img/font subresources while 
   assert.equal(isBlockedExfiltrationUrl('http://169.254.169.254/latest/meta-data/', true), true);
   assert.equal(isBlockedExfiltrationUrl('file:///etc/passwd', true), true);
 });
+
+test('visibleBrowser defaults to false (inside-app only) and sessionUsernameTemplate rotates credentials per tab', () => {
+  const { buildEffectiveProxyCredentials, isRotatingProxyProfile } = require('../src/main/proxyEngine');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-pc-tpl-'));
+  try {
+    const store = new OrbitalStore(tmpDir);
+    assert.equal(store.state.settings.visibleBrowser, false);
+
+    const fusion = store.addOrUpdateProxy({
+      profileName: 'Fusion HTTP',
+      section: 'MY_ROTATING',
+      protocol: 'HTTP',
+      host: 'resi.fusionproxy.net',
+      port: 5390,
+      username: 'mybase',
+      password: 'secret',
+      country: 'US',
+      sessionUsernameTemplate: '{username}-sessid-{sessionId}-sessTime-3600s',
+      stickyDurationMinutes: 60,
+      extraAuthParams: '-region-ny',
+    });
+    assert.equal(fusion.sessionUsernameTemplate, '{username}-sessid-{sessionId}-sessTime-3600s');
+    assert.equal(isRotatingProxyProfile(fusion), true);
+
+    const c1 = buildEffectiveProxyCredentials(fusion, 'tab1abc');
+    const c2 = buildEffectiveProxyCredentials(fusion, 'tab2xyz');
+    assert.equal(c1.username, 'mybase-sessid-tab1abc-sessTime-3600s-region-ny');
+    assert.equal(c2.username, 'mybase-sessid-tab2xyz-sessTime-3600s-region-ny');
+    assert.notEqual(c1.username, c2.username);
+
+    // Evomi password suffix parity when no username template is used
+    const evomiCreds = buildEffectiveProxyCredentials({
+      host: 'rp.evomi.com',
+      port: 1000,
+      username: 'evouser',
+      password: 'evopass',
+      country: 'DE',
+      stickyDurationMinutes: 120,
+    }, 's987654');
+    assert.equal(evomiCreds.username, 'evouser');
+    assert.equal(evomiCreds.password, 'evopass_country-DE_session-s987654_lifetime-120');
+
+    // Legacy {session} in username stays compatible
+    const legacyCreds = buildEffectiveProxyCredentials({
+      host: 'rp.evomi.com',
+      port: 1000,
+      username: 'u_session-{session}',
+      password: 'p',
+    }, 'abc111');
+    assert.equal(legacyCreds.username, 'u_session-abc111');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

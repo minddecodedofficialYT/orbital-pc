@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const { WORKFLOW_PRESETS, DEVICE_PRESETS, REGION_CATALOG, pickPresetForTab, resolveScreenGeometry, isPrivateOrLocalIp, alignPresetToEngineVersion } = require('../shared/presets');
 const { normalizeSiteDomain, normalizeLinkEntries } = require('./storage');
 const { detectAvailableBrowser } = require('./browserFinder');
-const { verifyExitIpAndRegion, testProxyProfile, buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl } = require('./proxyEngine');
+const { verifyExitIpAndRegion, testProxyProfile, buildMixedPoolCandidates, checkCandidatesWithRetry, isBlockedExfiltrationUrl, isRotatingProxyProfile } = require('./proxyEngine');
 const { startLocalProxyRelay } = require('./localProxyRelay');
 const { buildContextStealthScript } = require('./fingerprintEngine');
 const { performOrganicEntry, OrganicNoRepeatGuard, DAY_NIGHT_HOURLY_WEIGHTS } = require('./organicEngine');
@@ -914,7 +914,8 @@ class AutomationRunner {
         const proxySessId = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
         let verified = null;
         let lastVerifyFailure = '';
-        const maxVerifyTries = proxyCandidate.section === 'MY_ROTATING' ? 3 : 2;
+        const isRotProxy = isRotatingProxyProfile(proxyCandidate);
+        const maxVerifyTries = isRotProxy ? 3 : 2;
         for (let attempt = 1; attempt <= maxVerifyTries; attempt++) {
           if (session.stopped) return { ok: false, reason: 'stopped' };
           tabEntry.lastVerifyAtMs = Date.now();
@@ -929,7 +930,7 @@ class AutomationRunner {
             if (this.isExitIpActiveInOtherTab(session, res.exitIp, tabEntry.id)) {
               lastVerifyFailure = `Exit IP ${res.exitIp} already active in parallel tab`;
               this.pushSessionLog(session, `Tab ${tabIndex + 1}: ${lastVerifyFailure}, retrying fresh IP...`);
-              if (proxyCandidate.section !== 'MY_ROTATING') break;
+              if (!isRotProxy) break;
               continue;
             }
             const remMs = this.store.getIpCooldownRemainingMs(res.exitIp, targetUrl);
@@ -1126,6 +1127,11 @@ class AutomationRunner {
       });
       await context.addInitScript(initJs);
       const page = await context.newPage();
+      context.on('page', (popupPage) => {
+        if (popupPage !== page) {
+          try { popupPage.close().catch(() => {}); } catch {}
+        }
+      });
       const liveItem = {
         page,
         context,

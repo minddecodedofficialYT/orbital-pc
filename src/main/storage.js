@@ -136,7 +136,8 @@ function defaultState() {
     settings: {
       browserPreference: 'AUTO', // AUTO | CHROME | EDGE | CHROMIUM
       customBrowserPath: '',
-      visibleBrowser: true,
+      visibleBrowser: false,
+      visibleBrowserDefaultMigrated: true,
       maxConcurrentLiveTabs: 6,
       lowMemoryPause: true,
       ramThresholdPct: 85,
@@ -177,6 +178,10 @@ class OrbitalStore {
           settings: { ...base.settings, ...(parsed.settings || {}), stats: { ...base.settings.stats, ...((parsed.settings && parsed.settings.stats) || {}) } },
           organicConfig: { ...base.organicConfig, ...(parsed.organicConfig || {}) },
         };
+        if (parsed.settings && !parsed.settings.visibleBrowserDefaultMigrated) {
+          this.state.settings.visibleBrowser = false;
+          this.state.settings.visibleBrowserDefaultMigrated = true;
+        }
       }
     } catch {
       this.state = defaultState();
@@ -258,6 +263,9 @@ class OrbitalStore {
       port: Number(input.port) || 8080,
       username: String(input.username || '').trim(),
       password: String(input.password || ''),
+      sessionUsernameTemplate: String(input.sessionUsernameTemplate || '').trim(),
+      stickyDurationMinutes: Math.max(1, Math.min(1440, Number(input.stickyDurationMinutes || 60) || 60)),
+      extraAuthParams: String(input.extraAuthParams || '').trim(),
       country: String(input.country || '').trim().toUpperCase(),
       city: String(input.city || '').trim(),
       rotationPolicy: input.section === 'MY_ROTATING' ? 'PER_SESSION' : (input.rotationPolicy || 'FIXED'),

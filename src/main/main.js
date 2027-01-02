@@ -258,6 +258,9 @@ app.whenReady().then(() => {
       port,
       username,
       password,
+      sessionUsernameTemplate: String(payload.sessionUsernameTemplate || '').trim(),
+      stickyDurationMinutes: Math.max(1, Math.min(1440, Number(payload.stickyDurationMinutes || 60) || 60)),
+      extraAuthParams: String(payload.extraAuthParams || '').trim(),
       country: String(payload.country || '').trim().toUpperCase(),
     };
 
