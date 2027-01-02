@@ -300,7 +300,9 @@ class OrbitalStore {
           (item.section !== 'OTHER_IP' || p.folderName === item.folderName) &&
           p.host.toLowerCase() === item.host.toLowerCase() &&
           p.port === item.port &&
-          p.username === item.username,
+          String(p.protocol || 'HTTP').toUpperCase() === String(item.protocol || 'HTTP').toUpperCase() &&
+          p.username === item.username &&
+          String(p.country || '').toUpperCase() === String(item.country || '').toUpperCase(),
       );
       if (!dup) {
         added.push(this.addOrUpdateProxy(item));

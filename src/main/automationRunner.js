@@ -584,6 +584,7 @@ class AutomationRunner {
       refreshes: 0,
       dataBytes: 0,
       errors: 0,
+      proxyPickCursor: 0,
       lastSpacingMs: 0,
       slowdownEvents: 0,
       backoffEvents: 0,
@@ -761,15 +762,12 @@ class AutomationRunner {
 
               let proxyCandidate = null;
               if (poolResult.mode === 'PROXY' && poolResult.ordered.length) {
-                let candidates = poolResult.ordered;
-                if (precheckedWorkingIds && retryAttempt === 0) {
-                  const preferred = candidates.filter((c) => precheckedWorkingIds.has(c.id));
-                  if (preferred.length) candidates = preferred;
-                }
-                const untried = candidates.filter((c) => !triedFailedIds.has(c.id));
-                const pickList = untried.length ? untried : candidates;
-                const pickIdx = (slotIndex + retryAttempt + session.tabsOpened) % pickList.length;
-                proxyCandidate = pickList[pickIdx];
+                proxyCandidate = selectTurnByTurnProxy(
+                  poolResult.ordered,
+                  session,
+                  triedFailedIds,
+                  retryAttempt === 0 ? precheckedWorkingIds : null,
+                );
               }
 
               const outcome = await this.executeTabLifecycle({
@@ -1656,7 +1654,7 @@ class AutomationRunner {
       throw new Error(poolResult.reason || 'All proxies resting / in 24h cooldown.');
     }
     const idx = s.tabs.length;
-    const proxyCandidate = poolResult.mode === 'PROXY' ? poolResult.ordered[idx % poolResult.ordered.length] : null;
+    const proxyCandidate = poolResult.mode === 'PROXY' ? selectTurnByTurnProxy(poolResult.ordered, s) : null;
     this.pushSessionLog(s, `+ Add Tab requested (Tab ${idx + 1})`);
     this.executeTabLifecycle({
       session: s,
@@ -2006,6 +2004,23 @@ class AutomationRunner {
   }
 }
 
+function selectTurnByTurnProxy(orderedCandidates, sessionOrCursor = 0, triedFailedIds = null, precheckedWorkingIds = null) {
+  if (!Array.isArray(orderedCandidates) || !orderedCandidates.length) return null;
+  let candidates = orderedCandidates;
+  if (precheckedWorkingIds && precheckedWorkingIds.size) {
+    const preferred = candidates.filter((c) => precheckedWorkingIds.has(c.id));
+    if (preferred.length) candidates = preferred;
+  }
+  if (triedFailedIds && triedFailedIds.size) {
+    const untried = candidates.filter((c) => !triedFailedIds.has(c.id));
+    if (untried.length) candidates = untried;
+  }
+  const idx = typeof sessionOrCursor === 'number'
+    ? sessionOrCursor
+    : ((sessionOrCursor.proxyPickCursor = (sessionOrCursor.proxyPickCursor || 0) + 1) - 1);
+  return candidates[((idx % candidates.length) + candidates.length) % candidates.length];
+}
+
 module.exports = {
   AutomationRunner,
   ConsecutiveFailureTracker,
@@ -2018,4 +2033,5 @@ module.exports = {
   rollSessionBudget,
   pickBackNavigationMode,
   performCurvedBezierClick,
+  selectTurnByTurnProxy,
 };

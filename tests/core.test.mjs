@@ -925,3 +925,49 @@ test('localProxyRelay forwards plain HTTP with Basic Proxy-Authorization and hea
     await new Promise((r) => fakeHttpProxy.close(r));
   }
 });
+
+test('PC keeps same-host rotating proxies with different port/protocol/country and alternates tabs turn-by-turn', () => {
+  const { selectTurnByTurnProxy } = require('../src/main/automationRunner');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbital-pc-turn-'));
+  try {
+    const store = new OrbitalStore(tmpDir);
+    const auHttp = store.addOrUpdateProxy({
+      profileName: 'Fusion AU HTTP',
+      section: 'MY_ROTATING',
+      protocol: 'HTTP',
+      host: 'resi.fusionproxy.net',
+      port: 5390,
+      username: 'user_au',
+      password: 'p1',
+      country: 'AU',
+      sessionUsernameTemplate: '{username}-sessid-{sessionId}-sessTime-3600s',
+    });
+    const usSocks5 = store.addOrUpdateProxy({
+      profileName: 'Fusion US SOCKS5',
+      section: 'MY_ROTATING',
+      protocol: 'SOCKS5',
+      host: 'resi.fusionproxy.net',
+      port: 5391,
+      username: 'user_us',
+      password: 'p2',
+      country: 'US',
+      sessionUsernameTemplate: '{username}-sessid-{sessionId}-sessTime-3600s',
+    });
+
+    const pool = buildMixedPoolCandidates(
+      store.state.proxies,
+      { mode: 'AUTO', allowMyRotating: true, allowMyFixed: false },
+      'https://example.com',
+      store,
+    );
+    assert.equal(pool.allExhausted, false);
+    assert.equal(pool.ordered[0].id, auHttp.id);
+    assert.equal(pool.ordered[1].id, usSocks5.id);
+
+    const sessionState = { proxyPickCursor: 0 };
+    const picked = [0, 1, 2, 3, 4, 5].map(() => selectTurnByTurnProxy(pool.ordered, sessionState)?.id);
+    assert.deepEqual(picked, [auHttp.id, usSocks5.id, auHttp.id, usSocks5.id, auHttp.id, usSocks5.id]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
